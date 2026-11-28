@@ -359,7 +359,21 @@ class PipelineRunner:
         source = get_source_for_task(task)
 
         asr_model = task.get("asr_model") or ""
-        if asr_model.startswith("mossaudio:"):
+        if asr_model.startswith("parakeet:"):
+            from .adapters.parakeet_asr import MODEL_ID, recognize_speech
+
+            if asr_model != MODEL_ID:
+                raise ValueError(f"Unknown Parakeet ASR model: {asr_model}")
+            self.stage_message("asr", "Using Parakeet v3 INT8 (Sherpa-ONNX)")
+            self.artifacts.asr_file = recognize_speech(vocals_file, session, language=source.asr_language)
+        elif asr_model.startswith("granite:"):
+            from .adapters.granite_asr import recognize_speech
+
+            self.stage_message("asr", "Using Granite Speech 5.0 (audio.cpp)")
+            self.artifacts.asr_file = recognize_speech(
+                vocals_file, session, language=source.asr_language, model_id=asr_model
+            )
+        elif asr_model.startswith("mossaudio:"):
             from .adapters.moss_audio_asr import recognize_speech, release_model
 
             self.stage_message("asr", "Using MOSS-Audio-4B (transformers backend)")
@@ -444,6 +458,21 @@ class PipelineRunner:
                     task.get("translation_glossary"), task.get("translation_terms") or "",
                 )
                 self.stage_message("asr_fix", f"原版英文字幕校对了 {corrected} 个转录词")
+        if source.asr_language == "en" and source.target_language == "zh":
+            from .adapters.game_term_correction import apply_game_term_corrections
+            from .adapters.openai_translate import resolve_game_term_candidates
+
+            def resolve_terms(cases):
+                settings = database.get_translate_provider_settings(task.get("translate_provider_id"))
+                return resolve_game_term_candidates(cases, settings)
+
+            corrected, review = apply_game_term_corrections(
+                self.artifacts.asr_fixed_file, session,
+                task.get("translation_glossary"), task.get("translation_terms") or "",
+                title=task.get("title") or "", use_captions=source.name == "youtube", resolve=resolve_terms,
+            )
+            if corrected or review:
+                self.stage_message("asr_fix", f"游戏专名校对了 {corrected} 处，{review} 处待核对")
         sentences = _json.loads(self.artifacts.asr_fixed_file.read_text(encoding="utf-8"))["result"]["utterances"]
         filter_tag = " +fillers-filtered" if do_filter else ""
         self.stage_message(
@@ -505,21 +534,41 @@ class PipelineRunner:
         self.stage_message("split_audio", "Created vocal reference segments")
 
     def _tts(self, task: dict) -> None:
-        from .adapters.voxcpm import generate_tts, release_model
+        from .adapters.qwen3_tts import is_qwen3_tts_mode
 
         session = _require(self.artifacts.session, "session")
         translation_file = _require(self.artifacts.translation_file, "translation_file")
         vocals_dir = _require(self.artifacts.vocals_dir, "vocals_dir")
-        try:
-            self.artifacts.tts_dir = generate_tts(
-                translation_file,
-                vocals_dir,
-                session,
-                tts_mode=task.get("tts_mode"),
-                progress_callback=lambda progress, message: self.stage_progress("tts", progress, message),
-            )
-        finally:
-            release_model()
+        tts_mode = task.get("tts_mode")
+        if is_qwen3_tts_mode(tts_mode):
+            from .adapters.qwen3_tts import generate_tts as generate_qwen3_tts, release_model as release_qwen3_tts
+
+            source = get_source_for_task(task)
+            self.stage_message("tts", f"Using Qwen3-TTS ({tts_mode}, target={source.target_language})")
+            try:
+                self.artifacts.tts_dir = generate_qwen3_tts(
+                    translation_file,
+                    vocals_dir,
+                    session,
+                    tts_mode=tts_mode,
+                    target_language=source.target_language,
+                    progress_callback=lambda progress, message: self.stage_progress("tts", progress, message),
+                )
+            finally:
+                release_qwen3_tts()
+        else:
+            from .adapters.voxcpm import generate_tts, release_model
+
+            try:
+                self.artifacts.tts_dir = generate_tts(
+                    translation_file,
+                    vocals_dir,
+                    session,
+                    tts_mode=tts_mode,
+                    progress_callback=lambda progress, message: self.stage_progress("tts", progress, message),
+                )
+            finally:
+                release_model()
         wav_count = len(list(self.artifacts.tts_dir.glob("*.wav")))
         self.stage_message("tts", f"Generated {wav_count} TTS clips -> {self.artifacts.tts_dir}")
 
@@ -546,10 +595,20 @@ class PipelineRunner:
         dubbing_file = _require(self.artifacts.dubbing_file, "dubbing_file")
         bgm_file = _require(self.artifacts.bgm_file, "bgm_file")
         timings_file = _require(self.artifacts.timings_file, "timings_file")
-        add_subtitles = bool(task.get("add_subtitles", 1))
-        self.artifacts.final_video = merge_video(video_file, dubbing_file, bgm_file, timings_file, session, add_subtitles=add_subtitles)
+        add_subtitles = task.get("add_subtitles") != 0
+        enhance_dubbing_audio = task.get("enhance_dubbing_audio") != 0
+        self.artifacts.final_video = merge_video(
+            video_file,
+            dubbing_file,
+            bgm_file,
+            timings_file,
+            session,
+            add_subtitles=add_subtitles,
+            enhance_dubbing_audio=enhance_dubbing_audio,
+        )
         size_mb = self.artifacts.final_video.stat().st_size / (1024 * 1024)
-        self.stage_message("merge_video", f"Final video: {self.artifacts.final_video} ({size_mb:.1f} MB)")
+        polish_tag = " +audio-polish" if enhance_dubbing_audio else ""
+        self.stage_message("merge_video", f"Final video: {self.artifacts.final_video} ({size_mb:.1f} MB{polish_tag})")
 
 
 def run_task(task_id: str) -> None:

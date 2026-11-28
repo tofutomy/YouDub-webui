@@ -52,7 +52,11 @@ def test_schema_covers_all_task_config_fields_and_dynamic_options(monkeypatch, t
     assert by_id["asr_model"]["scope"] == "global"
     assert by_id["separate_mode"]["scope"] == "global"
     assert by_id["tts_mode"]["scope"] == "global"
+    tts_values = {opt["value"] for opt in by_id["tts_mode"]["options"]}
+    assert {"controllable_clone", "hifi_clone", "qwen3_xvec", "qwen3_icl"}.issubset(tts_values)
     assert by_id["add_subtitles"]["scope"] == "global"
+    assert by_id["enhance_dubbing_audio"]["scope"] == "global"
+    assert by_id["enhance_dubbing_audio"]["default"] is True
 
 
 def test_validate_task_config_endpoint(monkeypatch, tmp_path):
@@ -72,11 +76,13 @@ def test_validate_task_config_endpoint(monkeypatch, tmp_path):
             "translation_terms": "Divine Orb => 神圣石",
             "tts_mode": "hifi_clone",
             "add_subtitles": False,
+            "enhance_dubbing_audio": False,
         },
     )
     assert ok.status_code == 200
     assert ok.json()["config"]["demucs_shifts"] == 3
     assert ok.json()["config"]["add_subtitles"] is False
+    assert ok.json()["config"]["enhance_dubbing_audio"] is False
 
     bad_terms = client.post(
         "/api/task-config/validate",

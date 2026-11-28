@@ -19,6 +19,7 @@ import gc
 
 from pydub import AudioSegment
 
+from ._asr_punctuation import is_numeric_punctuation
 from ._time_utils import to_ms as _to_ms
 from ._lang_map import LANG_TO_QWEN3 as _LANG_MAP
 
@@ -237,7 +238,8 @@ def _split_words_at_punctuation(
     # 从阈值位置向后扫描，找含标点的词
     for i in range(_DEFENSE1_MAX_WORDS, len(words)):
         token = words[i].get("text", "")
-        if any(ch in _PROTECTION_PUNCT for ch in token):
+        if any(ch in _PROTECTION_PUNCT and not is_numeric_punctuation(token, j)
+               for j, ch in enumerate(token)):
             # 在此处切分（标点词归入前半段）
             first = words[:i + 1]
             rest = words[i + 1:]
@@ -324,7 +326,7 @@ def _split_full_text_to_sentence_ranges(full_text: str) -> list[tuple[int, int]]
         if ch in _SENTENCE_PUNCT:
             if ch == "." and i > 0 and i + 1 < len(full_text):
                 # 小数点保护：digit.digit 不视为句子边界
-                if full_text[i - 1].isdigit() and full_text[i + 1].isdigit():
+                if is_numeric_punctuation(full_text, i):
                     continue
                 # 缩写保护：独立单字母 + "." + 可选空格 + 大写（如 "U. S."、"U.S."）
                 prev_ch = full_text[i - 1]
@@ -351,6 +353,8 @@ def _split_full_text_to_sentence_ranges(full_text: str) -> list[tuple[int, int]]
 def _group_words_to_utterances(
     words: list[dict[str, Any]],
     full_text: str,
+    *,
+    apply_protection: bool = True,
 ) -> list[dict[str, Any]]:
     """Group word-level timestamp items into sentence-level utterances.
 
@@ -503,10 +507,8 @@ def _group_words_to_utterances(
                 "words": list(current_words),
             })
 
-    # ---- 后处理：应用三重防御规则（时间间隔 / 标点 / 强制断句） ----
-    utterances = _apply_protection_rules(utterances)
-
-    return utterances
+    # 后处理：按时间间隔、标点和长度限制再拆分。
+    return _apply_protection_rules(utterances) if apply_protection else utterances
 
 
 def _convert_result(result: Any, duration_ms: int) -> dict[str, Any]:

@@ -1,0 +1,57 @@
+{
+  "cases": [
+    {
+      "id": "boss",
+      "title": "Boss 速刷 200 张 Abomination 地图",
+      "directory": "SnooBAE85/[PoE 3.30] Boss Rushing 200 Abomination Maps - Prep & Results (40-50 div+ per hour)",
+      "reference": "automatic",
+      "quick": [
+        [
+          0,
+          130
+        ]
+      ]
+    },
+    {
+      "id": "harvest",
+      "title": "15div/HR Harvest",
+      "directory": "Coolingmoon/[POE 3.30] 15div_HR Harvest strat - Farm stacked deck & Thread - Tile loot strat 2",
+      "reference": "manual",
+      "quick": [
+        [
+          0,
+          61
+        ],
+        [
+          258,
+          279
+        ]
+      ]
+    },
+    {
+      "id": "paladin",
+      "title": "Fire Radiant Lance Paladin",
+      "directory": "Pixel Aptitude/INSANE Fire Radiant Lance Paladin — BURN Them All _ Last Epoch — Build guide",
+      "reference": "manual",
+      "quick": [
+        [
+          0,
+          73
+        ]
+      ]
+    },
+    {
+      "id": "farmer",
+      "title": "100K Gold Into 1 Mirror",
+      "directory": "XTheFarmerX/Zero To Mirror In ONE Day - Can We Turn 100K Gold Into 1 Mirror_",
+      "reference": "automatic",
+      "quick": [
+        [
+          232,
+          274
+        ]
+      ],
+      "focus_seconds": 244.77
+    }
+  ]
+}

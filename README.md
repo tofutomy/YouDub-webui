@@ -388,6 +388,8 @@ YouTube / Bilibili URL 或本地视频
 
 ## 开发与测试
 
+在 Windows 上双击 `Benchmark-YouDub-ASR.cmd` 可以运行短样本 ASR 对照，详见 [ASR 评测说明](scripts/asr_benchmark.md)。
+
 后端测试：
 
 Windows PowerShell：

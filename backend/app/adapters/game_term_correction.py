@@ -1,0 +1,559 @@
+"""用带时间的字幕和游戏词条校正英文转录中的专名。"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections import Counter, defaultdict
+from collections.abc import Callable
+from difflib import SequenceMatcher
+from functools import lru_cache
+from pathlib import Path
+
+from ..glossary import Glossary, _normalize, _phrase_pattern, select_glossary
+from .youtube_assets import CAPTION, CAPTION_INFO, _save, read_cues
+
+_WORD = re.compile(r"[a-z0-9]+(?:['’][a-z]+)?", re.I)
+_NAME_GAP = re.compile(r"[ \t:\-]*")
+_NAME_LIMIT = 6
+_MAX_MODEL_CASES = 24
+_CONTEXT_WINDOW_MS = 40000
+_LEADING_WORDS = frozenset({"a", "an", "the", "on", "of"})
+_ENGLISH_RUN = re.compile(r"[A-Za-z][A-Za-z0-9'’\-]*(?:[ \t]+[A-Za-z][A-Za-z0-9'’\-]*)*")
+_COMMON_ENGLISH = frozenset({"boss", "bosses", "youtube", "twitch", "craft of exile", "path of exile", "es on block"})
+
+
+def _words(text: str) -> tuple[str, ...]:
+    return tuple(_normalize(match.group()) for match in _WORD.finditer(text))
+
+
+def _contains(words: tuple[str, ...], phrase: tuple[str, ...]) -> bool:
+    return bool(phrase) and any(words[i:i + len(phrase)] == phrase for i in range(len(words) - len(phrase) + 1))
+
+
+def _compact(words: tuple[str, ...]) -> str:
+    return "".join(words).replace("'", "")
+
+
+@lru_cache(maxsize=12)
+def _spelling_index(names: tuple[str, ...]) -> dict[str, str]:
+    # 同一写法对应多个词条时，仅保留完整写法的直接查表结果。
+    found = defaultdict(set)
+    for name in names:
+        words = _words(name)
+        for spelling in (words, words[1:] if words[:1] == ("the",) else ()):
+            key = _compact(spelling)
+            if len(key) >= 6:
+                found[key].add(name)
+    return {key: next(iter(values)) for key, values in found.items() if len(values) == 1}
+
+
+def _phrase_spans(text: str):
+    locations = list(_WORD.finditer(text))
+    words = tuple(_normalize(match.group()) for match in locations)
+    for start, first in enumerate(locations):
+        for end in range(start, min(len(words), start + _NAME_LIMIT)):
+            last = locations[end]
+            if end > start and not _NAME_GAP.fullmatch(text[locations[end - 1].end():last.start()]):
+                break
+            yield start, end + 1, first.start(), last.end(), words[start:end + 1]
+
+
+def _term_spans(text: str, glossary: Glossary, spellings: dict[str, str]):
+    """找词表里的完整名称、大小写和合词变体，优先完整的长词条。"""
+    matches = []
+    for start, end, left, right, words in _phrase_spans(text):
+        compact = _compact(words)
+        key = spellings.get(compact)
+        if not key and words[-1].endswith("s"):
+            key = spellings.get(compact[:-1])
+        pair = glossary.term(" ".join(words)) or (glossary.term(key) if key else None)
+        if pair:
+            matches.append((start, end, left, right, pair))
+    occupied = set()
+    for start, end, left, right, pair in sorted(matches, key=lambda item: (item[2] - item[3], item[0])):
+        indices = range(start, end)
+        if occupied.isdisjoint(indices):
+            occupied.update(indices)
+            yield start, end, left, right, pair
+
+
+def _sound_key(text: str) -> str:
+    # 这里的近音键只用于收窄候选，最终仍需要字幕或原片资料提供佐证。
+    text = text.replace("ph", "f").replace("ck", "k").replace("gh", "g").replace("wr", "r").replace("y", "i")
+    return re.sub(r"(.)\1+", r"\1", re.sub(r"[aeiou]", "", text))
+
+
+def _near_name(heard: tuple[str, ...], name: tuple[str, ...]) -> bool:
+    left, right = ("".join(words).replace("'", "") for words in (heard, name))
+    if (min(len(left), len(right)) < 5 or not left.isalpha() or not right.isalpha()
+            or left in (right + "s", right + "es")):
+        return False
+    # 已经完整出现的词名及其复数不需要把邻近限定词吞进候选。
+    if any(_contains(heard, (*name[:-1], name[-1] + ending)) for ending in ("", "s", "es")):
+        return False
+    similarity = SequenceMatcher(None, left, right, autojunk=False).ratio()
+    if len(heard) > 1 and len(name) > 1 and heard[-1] in (name[-1], name[-1] + "s"):
+        # 多词名称的末尾相同，还要确认前半段确实相近。
+        left_prefix, right_prefix = ("".join(words[:-1]).replace("'", "") for words in (heard, name))
+        keys = [_sound_key(prefix).replace("v", "b") for prefix in (left_prefix, right_prefix)]
+        return (SequenceMatcher(None, left_prefix, right_prefix).ratio() >= 0.60 or similarity >= 0.86
+                or (len(keys[0]) >= 2 and keys[0] == keys[1]))
+    sound = _sound_key(left)
+    return similarity >= 0.86 or (len(sound) >= 3 and sound == _sound_key(right) and similarity >= 0.62)
+
+
+def _context_matches(words: tuple[str, ...], groups: list[list[str]]) -> list[str]:
+    return [next((phrase for phrase in group if _contains(words, _words(phrase))), "") for group in groups]
+
+
+def read_session_cues(session: Path):
+    try:
+        kind = json.loads((session / CAPTION_INFO).read_text(encoding="utf-8")).get("kind")
+        if kind in {"manual", "automatic"}:
+            return read_cues((session / CAPTION).read_text(encoding="utf-8-sig"), automatic=kind == "automatic")
+    except (OSError, ValueError, AttributeError):
+        pass
+    return []
+
+
+def _aligned_captions(utterances: list[dict], cues, margin=0):
+    first = 0
+    for row in utterances:
+        start, end = row["start_time"], row["end_time"]
+        while first < len(cues) and cues[first].end < start - margin:
+            first += 1
+        relevant = []
+        for index in range(first, len(cues)):
+            if cues[index].start > end + margin:
+                break
+            if cues[index].end >= start - margin:
+                relevant.append(cues[index].text)
+        yield " ".join(relevant)
+
+
+@lru_cache(maxsize=256)
+def _written_acronym(alias: str):
+    if not re.fullmatch(r"[A-Za-z]{2,4}", alias):
+        return None
+    letters = r"[ \t]*".join(alias.upper())
+    return re.compile(r"(?<![A-Za-z0-9])" + letters + r"s?(?![A-Za-z0-9])")
+
+
+def _community_matches(glossary: Glossary, words: tuple[str, ...], caption: str):
+    """只用同句语境或同时间字幕支持的叫法来自动展开简称。"""
+    for alias, rule in glossary.community_aliases.items():
+        term = glossary.term(rule["term"])
+        if not term:
+            continue
+        canon = _words(term[0])
+        acronym = _written_acronym(alias)
+        from_caption = bool(acronym and acronym.search(caption))
+        review_only = rule.get("review_only", False)
+        variants = dict.fromkeys(_words(value) for value in [alias, *rule.get("variants", ())])
+        for phrase in variants:
+            for start in range(len(words) - len(phrase) + 1):
+                end = start + len(phrase)
+                if words[start:end] != phrase:
+                    continue
+                # 简称已是全名的一部分，或紧邻全名时，展开只会重复。
+                canonical_start = max(0, start - len(canon))
+                canonical_end = min(len(words), end + len(canon))
+                if _contains(words[canonical_start:canonical_end], canon):
+                    continue
+                left = _context_matches(words[:start], rule["context"])
+                right = _context_matches(words[end:], rule["context"])
+                context = [before or after for before, after in zip(left, right)]
+                from_sentence = bool(context) and all(context)
+                verified = not review_only and (from_caption or from_sentence)
+                evidence = "同时间字幕中的缩写" if from_caption else " / ".join(filter(None, context))
+                if verified or from_sentence or (review_only and len(phrase) > 1):
+                    yield start, len(phrase), term[0], "社区叫法 / " + (evidence or "待核对"), verified
+
+
+def _candidates(text: str, nearby: str, caption: str, source_names: list[tuple[str, str]], glossary: Glossary,
+                spellings: dict[str, str], title_words: set[str], alias_caption: str):
+    locations = list(_WORD.finditer(text))
+    words = tuple(_normalize(match.group()) for match in locations)
+    matches = defaultdict(dict)
+
+    def add(index: int, width: int, name: str, evidence: str, confirmed: bool, ask_model: bool) -> None:
+        span = locations[index:index + width]
+        if any(not text[left.end():right.start()].isspace() for left, right in zip(span, span[1:])):
+            return
+        start, end = locations[index].start(), locations[index + width - 1].end()
+        previous = matches[start, end].get(name)
+        if previous is None or (confirmed, ask_model) > previous[:2]:
+            matches[start, end][name] = (confirmed, ask_model, evidence)
+
+    nearby_words, caption_words = _words(nearby), _words(caption)
+    for start, width, name, evidence, verified in _community_matches(glossary, words, alias_caption):
+        add(start, width, name, evidence, verified, False)
+    for start, end, left, right, (name, _) in _term_spans(text, glossary, spellings):
+        spoken_name = words[start:end]
+        regular_name = _words(name)
+        if spoken_name == regular_name or _compact(spoken_name) != _compact(regular_name):
+            continue
+        in_caption = _contains(caption_words, regular_name)
+        in_title = len(regular_name) > 1 and len(regular_name[0]) >= 6 and regular_name[0] in title_words
+        verified = in_caption or in_title
+        detail = "同时间字幕" if in_caption else "原片标题" if in_title else "词名分词变体"
+        add(start, end - start, name, detail, verified, True)
+
+    for name, rule in glossary.speech_corrections.items():
+        term = glossary.term(name)
+        if term is None:
+            continue
+        groups = rule["context"]
+        evidence = _context_matches(words, groups)
+        caption_agrees = _contains(caption_words, _words(name))
+        confirmed = caption_agrees or (bool(groups) and all(evidence))
+        nearby_evidence = [phrase for phrase in _context_matches(nearby_words, groups) if phrase]
+        for variant in rule["variants"]:
+            phrase = _words(variant)
+            for index in range(len(words) - len(phrase) + 1):
+                if words[index:index + len(phrase)] != phrase:
+                    continue
+                if confirmed or nearby_evidence or len(phrase) > 1:
+                    reason = "同时间字幕" if caption_agrees else " / ".join(filter(None, evidence) if confirmed else nearby_evidence)
+                    add(index, len(phrase), term[0], reason or "已知转录变体", confirmed, bool(nearby_evidence))
+
+    # 用同时间字幕或作者资料中实际提到的词条检索相似片段。
+    # 这些候选只提供给模型核对，已有明确词条的片段直接保留。
+    supported = {name: "原片标题或简介" for name, _ in source_names}
+    supported.update({name: "同时间字幕" for name, _ in glossary.matching_terms(caption)[:12]})
+    for name, reason in supported.items():
+        name_words = _words(name)
+        if not name_words or len(name_words) > 5 or _contains(words, name_words):
+            continue
+        for width in range(max(1, len(name_words) - 1), len(name_words) + 2):
+            for index in range(len(words) - width + 1):
+                phrase = words[index:index + width]
+                if not _near_name(phrase, name_words) or glossary.term(" ".join(phrase)):
+                    continue
+                add(index, width, name, reason, False, True)
+    return matches
+
+
+def correct_game_terms(utterances: list[dict], glossary: Glossary, *, cues=(), source_text: str = "",
+                       title: str = "", resolve: Callable[[list[dict]], dict[int, int]] | None = None):
+    """仅修改能够定位到原句的词名，并保留其余候选供核对。"""
+    texts = [row["text"] for row in utterances]
+    source_names = glossary.matching_terms((title + "\n" + source_text)[:8000])[:24]
+    spellings = _spelling_index(tuple(glossary.canonical_names) + tuple(glossary.custom))
+    title_words = set(_words(title))
+    confirmed, pending, requested = [], [], []
+    aliases = _aligned_captions(utterances, cues, 300) if glossary.community_aliases else ("" for _ in utterances)
+    for index, (row, caption, alias_caption) in enumerate(
+        zip(utterances, _aligned_captions(utterances, cues, 800), aliases),
+    ):
+        start, end = row["start_time"], row["end_time"]
+        nearby = " ".join(texts[max(0, index - 1):index + 2])
+        matches = _candidates(texts[index], nearby, caption, source_names, glossary, spellings, title_words, alias_caption)
+        for (left, right), names in matches.items():
+            record = {"utterance": index, "start_time": start, "end_time": end,
+                      "from": texts[index][left:right]}
+            candidates = [{"term": name, "evidence": entry[2]} for name, entry in names.items()]
+            proven = [candidate for candidate in candidates if names[candidate["term"]][0]]
+            if len(proven) == 1:
+                confirmed.append((left, right, record, proven[0]))
+                continue
+            case = {"id": len(pending), **record, "candidates": candidates}
+            pending.append((left, right, record, case))
+            if any(entry[1] for entry in names.values()) and len(requested) < _MAX_MODEL_CASES:
+                requested.append({**case, "context": nearby[:1100], "caption": caption[:600]})
+
+    resolved = resolve(requested) if resolve and requested else {}
+    requested_ids = {case["id"] for case in requested}
+    review_ids = set()
+    for left, right, record, case in pending:
+        choice = resolved.get(case["id"])
+        if case["id"] in requested_ids and type(choice) is int and 0 <= choice < len(case["candidates"]):
+            candidate = case["candidates"][choice]
+            confirmed.append((left, right, record, {**candidate, "evidence": candidate["evidence"] + " / 模型核对"}))
+        else:
+            review_ids.add(case["id"])
+
+    # 相交时优先处理有明确依据的完整片段，最后按字符位置倒序替换。
+    edits = defaultdict(list)
+    for left, right, record, candidate in sorted(
+        confirmed, key=lambda item: ("模型核对" in item[3]["evidence"], item[0] - item[1], item[0]),
+    ):
+        row_edits = edits[record["utterance"]]
+        if any(left < end and start < right for start, end, _ in row_edits):
+            continue
+        row_edits.append((left, right, {**record, **candidate, "to": candidate["term"]}))
+    for index, row_edits in edits.items():
+        for left, right, record in sorted(row_edits, reverse=True):
+            utterances[index]["text"] = utterances[index]["text"][:left] + record["to"] + utterances[index]["text"][right:]
+
+    corrections = [record for index in sorted(edits) for _, _, record in sorted(edits[index])]
+    review = [case for left, right, _, case in pending if case["id"] in review_ids and not any(
+        left < end and start < right for start, end, _ in edits.get(case["utterance"], ())
+    )]
+    return corrections, review
+
+
+def apply_game_term_corrections(path: Path, session: Path, glossary_id: str | None, custom: str, *,
+                                title: str = "", use_captions: bool = True, resolve=None) -> tuple[int, int]:
+    meta = {}
+    for filename in ("ytdlp_info.json", "local_info.json"):
+        try:
+            meta = json.loads((session / "metadata" / filename).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(meta, dict):
+            break
+        meta = {}
+    if not meta.get("title"):
+        meta["title"] = title
+    glossary = select_glossary(glossary_id, meta, custom)
+    if not glossary.expanded and not glossary.custom:
+        return 0, 0
+
+    cues = read_session_cues(session) if use_captions else []
+    data = json.loads(path.read_text(encoding="utf-8"))
+    rows = data["result"]["utterances"]
+    corrections, review = correct_game_terms(
+        rows, glossary, cues=cues, source_text=meta.get("description") or "", title=meta.get("title") or "",
+        resolve=resolve,
+    )
+    if corrections or review:
+        data["result"]["text"] = " ".join(row["text"] for row in rows)
+        data["game_term_corrections"] = corrections
+        data["game_term_review"] = review
+        _save(path, json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"))
+    return len(corrections), len(review)
+
+
+def confirmed_terms(data: dict, texts: list[str], glossary: Glossary) -> dict[int, list[tuple[str, str]]]:
+    result = defaultdict(list)
+    for field in ("source_caption_corrections", "game_term_corrections"):
+        for record in data.get(field, ()):
+            index = record.get("utterance")
+            pair = glossary.term(record.get("term", ""))
+            if pair and type(index) is int and 0 <= index < len(texts):
+                if _phrase_pattern(_normalize(pair[0]), False).search(_normalize(texts[index])) and pair not in result[index]:
+                    result[index].append(pair)
+    return dict(result)
+
+
+def confirmed_spellings(data: dict, confirmed: dict[int, list[tuple[str, str]]], early_corrections=()):
+    """同一句中经过证实的旧拼法，可用于纠正翻译模型沿用的误听词。"""
+    result = defaultdict(lambda: defaultdict(set))
+    early = defaultdict(set)
+    for item in early_corrections:
+        early[_words(item.wrong)].add(_words(item.correct))
+    for field in ("source_caption_corrections", "game_term_corrections"):
+        for record in data.get(field, ()):
+            index = record.get("utterance")
+            name = record.get("term")
+            pair = next((pair for pair in confirmed.get(index, ()) if pair[0] == name), None)
+            if not pair:
+                continue
+            heard = _words(record.get("observed_term") or record.get("from", ""))
+            if len(heard) >= 2 or (heard and len(heard[0]) >= 6):
+                result[index][pair].add(heard)
+                if len(heard) >= 3 and heard[0] in _LEADING_WORDS:
+                    result[index][pair].add(heard[1:])
+                result[index][pair].update(spelling for spelling in early[heard] if len(spelling) >= 2)
+    # 同句的旧拼法同时指向两个已确认词名时，交给译文核对。
+    for aliases in result.values():
+        counts = Counter(spelling for values in aliases.values() for spelling in values)
+        for pair, spellings in aliases.items():
+            aliases[pair] = {spelling for spelling in spellings if counts[spelling] == 1}
+    return result
+
+
+def _supports_term(source: str, name: str) -> bool:
+    """用同句的英文佐证模型留下的英文名称。"""
+    words = _words(name)
+    if words[:1] == ("the",):
+        words = words[1:]
+    expected = _compact(words)
+    for _, _, _, _, heard in _phrase_spans(source):
+        if abs(len(heard) - len(words)) > 1:
+            continue
+        compact = _compact(heard)
+        if compact in (expected, expected + "s"):
+            return True
+        # 单词近音必须保留开头或是同音，多词名称再检查完整词尾。
+        if heard[-1] == words[-1] + "s":
+            heard = (*heard[:-1], words[-1])
+        if _near_name(heard, words):
+            return True
+    return False
+
+
+def _supports_caption_prefix(source: str, caption: str, name: str) -> bool:
+    # 完整英文名已在译文出现时，用字幕中的长简称和转录近音核实它。
+    words = _words(name)
+    if len(words) < 2 or len(words[0]) < 9 or words[0] not in _words(caption):
+        return False
+    return any(len(heard) <= 2 and SequenceMatcher(None, _compact(heard), words[0]).ratio() >= 0.82
+               for _, _, _, _, heard in _phrase_spans(source))
+
+
+def _repair_split_name(translated: str, english: str, chinese: str):
+    # 中英文混写的全名已经明确包含中文类型时，只补齐词名的英文部分。
+    words = _words(english)
+    if len(words) < 2 or len(words[0]) < 6:
+        return translated, None
+    for size in range(min(4, len(chinese) - 1), 1, -1):
+        expression = r"(?<![A-Za-z0-9])" + re.escape(words[0]) + r"[ \t]*" + re.escape(chinese[-size:])
+        match = re.search(expression, translated, flags=re.I)
+        if match:
+            return translated[:match.start()] + chinese + translated[match.end():], match.group()
+    return translated, None
+
+
+def _recent_possessive_name(short: str, caption: str, previous: dict[tuple[str, str], int], start: int):
+    """用刚证实的全名匹配后续字幕里保留所有格的简称。"""
+    word = _normalize(short)
+    if len(word) < 6 or not word.isascii() or not word.isalpha():
+        return None
+    possessive = word + "'s"
+    if possessive not in _words(caption):
+        return None
+    matches = [
+        pair for pair, last in previous.items()
+        if 0 <= start - last <= _CONTEXT_WINDOW_MS and _words(pair[0])[:1] == (possessive,)
+        and len(_words(pair[0])) > 1
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _partial_english_name(text: str, left: int, right: int) -> bool:
+    if " " in text[left:right]:
+        return False
+    # 英文输出的相邻大写词可能属于同一个尚未收录的全名。
+    return bool(re.search(r"[A-Z][A-Za-z'’]+[ \t]+$", text[:left])
+                or re.match(r"[ \t]+[A-Z][A-Za-z'’]+", text[right:]))
+
+
+@lru_cache(maxsize=12)
+def _name_suffixes(names: tuple[str, ...]) -> dict[str, list[str]]:
+    tails = defaultdict(list)
+    for name in names:
+        words = _words(name)
+        if len(words) > 1 and len(words[-1]) >= 4:
+            tails[words[-1]].append(name)
+    return dict(tails)
+
+
+def _residual_candidates(english: str, suffixes: dict[str, list[str]], glossary: Glossary) -> list[str]:
+    words = _words(english)
+    names = suffixes.get(words[-1], ())
+    options = []
+    for name in names:
+        full = _words(name)
+        if (len(full) > len(words) >= 2 and full[-len(words):] == words) or _near_name(words, full):
+            pair = glossary.term(name)
+            if pair:
+                options.append(pair[0])
+    return options[:3]
+
+
+def reconcile_game_term_translations(utterances: list[dict], texts: list[str], translations: list[str],
+                                     glossary: Glossary, confirmed: dict[int, list[tuple[str, str]]], hotwords=(),
+                                     *, observed=None, cues=()):
+    """检查整份译文，修补能从同句验证的专名并记录存疑项。"""
+    if not glossary.expanded and not glossary.custom:
+        return {}
+    names = tuple(glossary.canonical_names) + tuple(glossary.custom)
+    spellings = _spelling_index(names)
+    suffixes = _name_suffixes(names)
+    conflicting = defaultdict(set)
+    for word in hotwords:
+        pair = glossary.term(word.src)
+        if pair and pair[1] != word.dst and len(word.dst) >= 3 and re.search(r"[\u3400-\u9fff]", word.dst):
+            conflicting[word.dst].add(pair)
+    # 热词译名指向多个条目时，保留原译文交给核对。
+    alternatives = defaultdict(list)
+    for wrong, pairs in conflicting.items():
+        if len(pairs) == 1:
+            alternatives[next(iter(pairs))].append(wrong)
+
+    corrections, review = [], []
+    last_seen = {}
+    for index, (source, original, row, caption) in enumerate(
+        zip(texts, translations, utterances, _aligned_captions(utterances, cues)),
+    ):
+        stamp = {"utterance": index, "start_time": row["start_time"]}
+        heard_words = _words(source)
+        source_spans = list(_term_spans(source, glossary, spellings))
+        source_pairs = {pair for _, _, _, _, pair in source_spans} | set(confirmed.get(index, ()))
+        expected = dict.fromkeys(confirmed.get(index, ()))
+        for start, end, _, _, pair in source_spans:
+            if end - start > 1:
+                expected[pair] = None
+
+        translated = original
+        for pair, spellings_seen in (observed or {}).get(index, {}).items():
+            name, chinese = pair
+            for match in reversed(list(_ENGLISH_RUN.finditer(translated))):
+                if _words(match.group()) in spellings_seen and chinese not in translated:
+                    translated = translated[:match.start()] + chinese + translated[match.end():]
+                    corrections.append({**stamp, "term": name, "from": match.group(), "to": chinese})
+        original = translated
+        for _, _, left, right, pair in sorted(_term_spans(original, glossary, spellings), reverse=True):
+            name, chinese = pair
+            if chinese in original or _partial_english_name(original, left, right):
+                continue
+            short_word = len(_words(name)) == 1 and len(name) <= 5
+            # 短词容易与普通动词、玩家名重合，需要原文的专名写法或已确认的校正记录。
+            corroborated = not short_word or name in source or pair in confirmed.get(index, ())
+            tail = _words(name)[-1]
+            recent = (pair in last_seen and 0 <= row["start_time"] - last_seen[pair] <= _CONTEXT_WINDOW_MS
+                      and len(tail) >= 6 and len(suffixes.get(tail, ())) == 1 and tail in heard_words)
+            direct = corroborated and (pair in source_pairs or _supports_term(source, name)
+                                       or _supports_caption_prefix(source, caption, name))
+            if direct or (corroborated and recent):
+                english = original[left:right]
+                translated = translated[:left] + chinese + translated[right:]
+                corrections.append({**stamp, "term": name, "from": english, "to": chinese})
+                if direct:
+                    source_pairs.add(pair)
+            else:
+                review.append({**stamp, "term": name, "expected": chinese, "reason": "英文残留，原文证据不足"})
+
+        for name, chinese in expected:
+            if chinese in translated:
+                continue
+            translated, partial = _repair_split_name(translated, name, chinese)
+            if partial:
+                corrections.append({**stamp, "term": name, "from": partial, "to": chinese})
+                continue
+            if (name, chinese) in confirmed.get(index, ()):
+                phrase = re.escape(name).replace("'", "['’]")
+                translated, count = re.subn(r"(?<![a-z0-9])" + phrase + r"(?![a-z0-9])",
+                                            lambda _: chinese, translated, flags=re.I)
+                if count:
+                    corrections.append({**stamp, "term": name, "from": name, "to": chinese})
+                    continue
+            for wrong in alternatives.get((name, chinese), ()):
+                if wrong in translated:
+                    translated = translated.replace(wrong, chinese)
+                    corrections.append({**stamp, "term": name, "from": wrong, "to": chinese})
+            if chinese not in translated:
+                review.append({**stamp, "term": name, "expected": chinese, "reason": "未见词表译名"})
+        unknown = []
+        for match in reversed(list(_ENGLISH_RUN.finditer(translated))):
+            english = match.group()
+            if (len(english) <= 3 or _normalize(english) in _COMMON_ENGLISH
+                    or (english.islower() and " " not in english)
+                    or any(left == 0 and right == len(english)
+                           for _, _, left, right, _ in _term_spans(english, glossary, spellings))):
+                continue
+            pair = _recent_possessive_name(english, caption, last_seen, row["start_time"])
+            if pair:
+                name, chinese = pair
+                translated = translated[:match.start()] + chinese + translated[match.end():]
+                corrections.append({**stamp, "term": name, "from": english, "to": chinese})
+            else:
+                unknown.append({**stamp, "term": english, "candidates": _residual_candidates(english, suffixes, glossary),
+                                "reason": "英文残留，当前写法未收录"})
+        review.extend(reversed(unknown))
+        translations[index] = translated
+        last_seen.update(dict.fromkeys(source_pairs, row["start_time"]))
+    return {"corrections": corrections, "review": review}

@@ -161,15 +161,15 @@ def _tokens(text: str):
     return [word.group().casefold().replace("’", "'") for word in _WORD.finditer(text)]
 
 
-def _known_caption_term(ref: list[str], index: int, glossary: Glossary) -> bool:
-    # 自动字幕的改单词必须属于本任务词库中的一个真实术语。
-    sample = " ".join(ref[max(0, index - 5): index + 6])
-    names = {key for key, _ in glossary.names.search(sample, set(sample.split()))} | glossary.custom.keys()
-    for left in range(max(0, index - 5), index + 1):
-        for right in range(index + 1, min(len(ref), index + 6) + 1):
-            if " ".join(ref[left:right]) in names:
-                return True
-    return False
+def _known_caption_term(ref: list[str], start: int, end: int, glossary: Glossary, *,
+                        min_words: int = 1) -> tuple[str, int, int] | None:
+    # 字幕中确认的词条必须完整覆盖被替换的片段。
+    for left in range(max(0, end - 6), start + 1):
+        for right in range(max(end, left + min_words), min(len(ref), left + 6) + 1):
+            pair = glossary.term(" ".join(ref[left:right]))
+            if pair:
+                return pair[0], left, right
+    return None
 
 
 def correct_terms(utterances, cues: list[Cue], *, automatic: bool, glossary: Glossary):
@@ -198,18 +198,41 @@ def correct_terms(utterances, cues: list[Cue], *, automatic: bool, glossary: Glo
         edits = []
         for previous, op, following in zip(opcodes, opcodes[1:], opcodes[2:]):
             kind, a, b, c, d = op
-            if (kind != "replace" or b - a != 1 or d - c != 1 or not len(before) <= a < len(before) + len(locations)
+            if (kind != "replace" or not (1 <= b - a <= 3 and 1 <= d - c <= 3)
+                    or not len(before) <= a < b <= len(before) + len(locations)
                     or previous[0] != "equal" or previous[2] - previous[1] < 2
                     or following[0] != "equal" or following[2] - following[1] < 2):
                 continue
-            if (not draft[a].isalpha() or not caption[c].isalpha()
-                    or SequenceMatcher(None, draft[a], caption[c]).ratio() < 0.69):
+            single = b - a == d - c == 1
+            term = _known_caption_term(caption, c, d, glossary, min_words=2)
+            if single:
+                if (not draft[a].isalpha() or not caption[c].isalpha()
+                        or SequenceMatcher(None, draft[a], caption[c]).ratio() < 0.69):
+                    continue
+                if automatic and not term and not _known_caption_term(caption, c, d, glossary):
+                    continue
+            else:
+                # 合词或拆词仅用于已知专名，且两端仍由原句和字幕共同定位。
+                heard, written = ("".join(tokens).replace("'", "") for tokens in (draft[a:b], caption[c:d]))
+                if (not term or not heard.isalpha() or not written.isalpha()
+                        or SequenceMatcher(None, heard, written).ratio() < 0.72):
+                    continue
+            left = locations[a - len(before)].start()
+            right = locations[b - len(before) - 1].end()
+            if not single and _tokens(texts[index][left:right]) != texts[index][left:right].lower().replace("’", "'").split():
                 continue
-            if automatic and not _known_caption_term(caption, c, glossary):
-                continue
-            old_word = locations[a - len(before)]
-            edits.append((old_word.start(), old_word.end(), reference[c]))
-            corrections.append({"start_time": start, "from": old_word.group(), "to": reference[c]})
+            replacement = " ".join(reference[c:d])
+            edits.append((left, right, replacement))
+            record = {"start_time": start, "from": texts[index][left:right], "to": replacement}
+            if term:
+                name, caption_left, caption_right = term
+                # 等长的左右对齐段可还原完整的误听词名，用于追踪同一句译文。
+                lead, tail = c - caption_left, caption_right - d
+                first, last = a - len(before) - lead, b - len(before) + tail
+                if 0 <= first < last <= len(locations) and lead <= c - previous[3] and tail <= following[4] - d:
+                    old_name = texts[index][locations[first].start():locations[last - 1].end()]
+                    record.update({"utterance": index, "term": name, "observed_term": old_name})
+            corrections.append(record)
         for left, right, new in reversed(edits):
             utterance["text"] = utterance["text"][:left] + new + utterance["text"][right:]
     return corrections

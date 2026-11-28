@@ -278,17 +278,147 @@ def _find_or_generate_srt(session: Path, timings_file: Path) -> Path | None:
 
 MAX_TAIL_FREEZE_MS = 3000
 
+# 自适应配音润色阈值：统计 1.5k~5kHz 上中频相对 250~1kHz 核心人声的能量差（dB）
+# 干净温暖的人声一般在 -16 ~ -20 dB，炸麦/刺耳麦克风一般在 -8 ~ -12 dB
+_HARSH_DB_LOW = -15.0
+_HARSH_DB_HIGH = -11.0
 
-def merge_video(video_file: Path, dubbing_file: Path, bgm_file: Path, timings_file: Path, session: Path, *, add_subtitles: bool = True) -> Path:
+
+def analyze_dubbing_harshness(dubbing_file: Path) -> float:
+    """抽样评估配音轨的上中频刺耳程度，返回 0.0（柔和干净）到 1.0（刺耳炸麦）的自适应强度。"""
+    if not dubbing_file.is_file():
+        return 0.0
+    try:
+        import numpy as np
+        import soundfile as sf
+
+        info = sf.info(str(dubbing_file))
+        sr = info.samplerate
+        total = info.frames
+        nfft = 4096
+        if sr < 12000 or total < nfft:
+            return 0.0
+
+        freqs = np.fft.rfftfreq(nfft, 1.0 / sr)
+        win = np.hanning(nfft)
+        # 均匀抽样最多 180 帧覆盖全片，15 分钟音频耗时约 0.2 秒
+        max_windows = 180
+        step = max(nfft, (total - nfft) // max_windows)
+        psd = np.zeros(len(freqs), dtype=np.float64)
+        used = 0
+        with sf.SoundFile(str(dubbing_file)) as audio:
+            pos = 0
+            while pos + nfft <= total and used < max_windows * 2:
+                audio.seek(pos)
+                seg = audio.read(nfft, dtype="float32", always_2d=True).mean(axis=1)
+                pos += step
+                # 跳过静音与极低声段，只统计有效说话帧
+                if float(np.sqrt(np.mean(seg ** 2))) < 0.015:
+                    continue
+                psd += np.abs(np.fft.rfft(seg * win)) ** 2
+                used += 1
+        if used == 0:
+            return 0.0
+
+        core_mask = (freqs >= 250) & (freqs < 1000)
+        harsh_mask = (freqs >= 1500) & (freqs < 5000)
+        core_energy = float(psd[core_mask].mean()) + 1e-18
+        harsh_energy = float(psd[harsh_mask].mean()) + 1e-18
+        harsh_db = 10.0 * float(np.log10(harsh_energy / core_energy))
+        return max(0.0, min(1.0, (harsh_db - _HARSH_DB_LOW) / (_HARSH_DB_HIGH - _HARSH_DB_LOW)))
+    except Exception:
+        return 0.0
+
+
+def build_dubbing_mix_filter(
+    dubbing_file: Path,
+    *,
+    enhance_dubbing_audio: bool = True,
+) -> tuple[str, float]:
+    """构造配音与背景音的混音滤镜链，开启修复时按音频刺耳度自适应调节圆润参数。"""
+    if not enhance_dubbing_audio:
+        return (
+            "[0:a]volume=1.0[a0];[1:a]volume=0.30[a1];"
+            "[a0][a1]amix=inputs=2:duration=longest:normalize=0[aout]",
+            0.0,
+        )
+
+    strength = analyze_dubbing_harshness(dubbing_file)
+    # 基础防炸保护：低切去掉喷麦轰鸣，adeclip 仅对削波平顶样本生效（干净音频几乎透传）
+    chain: list[str] = [
+        "highpass=f=75:p=2",
+        "adeclip=w=55:o=75:a=8:t=10",
+    ]
+    # 明显刺耳/过载时开启微爆裂修复
+    if strength >= 0.35:
+        chain.append("adeclick=w=55:o=75:a=2:t=2.0")
+    # 仅在检测到上中频偏刺耳时按强度注入暖润塑形与动态去齿音，保证正常视频原汁原味
+    if strength >= 0.15:
+        chain.extend([
+            f"equalizer=f=160:t=q:w=1.0:g={2.0 * strength:.2f}",
+            f"equalizer=f=450:t=q:w=1.2:g={-1.2 * strength:.2f}",
+            f"equalizer=f=2000:t=q:w=1.1:g={-3.0 * strength:.2f}",
+            f"equalizer=f=3600:t=q:w=1.2:g={-3.2 * strength:.2f}",
+            f"equalizer=f=5500:t=q:w=1.4:g={-2.8 * strength:.2f}",
+            f"treble=g={-3.5 * strength:.2f}:f=7000:t=q:w=0.7",
+            f"deesser=i={0.15 + 0.30 * strength:.2f}:m={0.35 + 0.25 * strength:.2f}:f=0.42:s=o",
+        ])
+
+    # 软拐点动态控制：正常人声门限偏高(-18dB)几乎不压，刺耳/炸峰人声平滑收口并补偿同响度
+    threshold = -18.0 - 4.0 * strength
+    ratio = 2.5 + 0.7 * strength
+    attack = 5.0 - 2.5 * strength
+    release = 100.0 + 20.0 * strength
+    knee = 6.0 + 2.0 * strength
+    makeup = 1.0 + 2.0 * strength
+    chain.append(
+        f"acompressor=threshold={threshold:.1f}dB:ratio={ratio:.2f}"
+        f":attack={attack:.1f}:release={release:.0f}:knee={knee:.1f}:makeup={makeup:.2f}dB"
+    )
+    # 混音前留 2dB 余量，混音出口再加 -1.5dB 限幅，防止叠加 BGM 与 AAC 编码二次削波
+    chain.append("alimiter=limit=-2.0dB:attack=3:release=60:level=false")
+    dub_filters = ",".join(chain)
+    filter_complex = (
+        f"[0:a]{dub_filters},volume=1.0[a0];"
+        "[1:a]volume=0.30[a1];"
+        "[a0][a1]amix=inputs=2:duration=longest:normalize=0,"
+        "alimiter=limit=-1.5dB:attack=5:release=50:level=false[aout]"
+    )
+    return filter_complex, strength
+
+
+def merge_video(
+    video_file: Path,
+    dubbing_file: Path,
+    bgm_file: Path,
+    timings_file: Path,
+    session: Path,
+    *,
+    add_subtitles: bool = True,
+    enhance_dubbing_audio: bool = True,
+) -> Path:
     tmp_dir = session / "tmp"
     media_dir = session / "media"
     tmp_dir.mkdir(parents=True, exist_ok=True)
     media_dir.mkdir(parents=True, exist_ok=True)
     final_video = media_dir / "video_final.mp4"
+    render_state_file = tmp_dir / "merge_video_state.json"
+    desired_state = {
+        "add_subtitles": bool(add_subtitles),
+        "enhance_dubbing_audio": bool(enhance_dubbing_audio),
+    }
     if final_video.exists():
         last_render = final_video.stat().st_mtime_ns
         inputs = (video_file, dubbing_file, bgm_file, timings_file)
-        if all(path.stat().st_mtime_ns <= last_render for path in inputs if path.exists()):
+        cached_state = None
+        if render_state_file.is_file():
+            try:
+                cached_state = json.loads(render_state_file.read_text(encoding="utf-8"))
+            except ValueError:
+                cached_state = None
+        if cached_state == desired_state and all(
+            path.stat().st_mtime_ns <= last_render for path in inputs if path.exists()
+        ):
             return final_video
 
     session_dir = session.resolve()
@@ -310,6 +440,10 @@ def merge_video(video_file: Path, dubbing_file: Path, bgm_file: Path, timings_fi
 
         if sf.info(dubbing_input).duration > total_duration:
             raise RuntimeError("配音轨超过成片画面时长。请从「合并音频」级联重跑，避免截去片尾配音。")
+    mix_filter, _ = build_dubbing_mix_filter(
+        dubbing_input,
+        enhance_dubbing_audio=enhance_dubbing_audio,
+    )
     subprocess.run(
         [
             ffmpeg_binary(),
@@ -319,7 +453,7 @@ def merge_video(video_file: Path, dubbing_file: Path, bgm_file: Path, timings_fi
             "-i",
             str(bgm_input),
             "-filter_complex",
-            "[0:a]volume=1.0[a0];[1:a]volume=0.30[a1];[a0][a1]amix=inputs=2:duration=longest:normalize=0[aout]",
+            mix_filter,
             "-map",
             "[aout]",
             "-c:a",
@@ -377,4 +511,5 @@ def merge_video(video_file: Path, dubbing_file: Path, bgm_file: Path, timings_fi
         output = Path(staging).resolve() / final_video.name
         subprocess.run([*cmd, str(output)], check=True, cwd=session_dir)
         output.replace(final_video_output)
+    render_state_file.write_text(json.dumps(desired_state, ensure_ascii=False), encoding="utf-8")
     return final_video

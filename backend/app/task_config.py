@@ -9,7 +9,7 @@ from .glossary import GlossaryId, parse_custom_terms
 _CLEAR_ON_NULL = frozenset({"asr_model", "tts_mode", "translate_provider_id", "demucs_model",
                             "translation_glossary", "translation_terms"})
 _EMPTY_TO_NONE = frozenset({"asr_model", "translate_mode", "tts_mode", "translate_provider_id", "demucs_model"})
-_BOOL_TO_INT = frozenset({"add_subtitles", "validate_translation", "stop_after_translate", "filter_fillers"})
+_BOOL_TO_INT = frozenset({"add_subtitles", "enhance_dubbing_audio", "validate_translation", "stop_after_translate", "filter_fillers"})
 
 
 class TaskConfig(BaseModel):
@@ -17,6 +17,7 @@ class TaskConfig(BaseModel):
     asr_language: str | None = None
     target_language: str | None = None
     add_subtitles: bool | None = None
+    enhance_dubbing_audio: bool | None = None
     translate_mode: str | None = None
     validate_translation: bool | None = None
     tts_mode: str | None = None
@@ -61,7 +62,8 @@ class TaskConfig(BaseModel):
             asr_model=task.get("asr_model"),
             asr_language=task.get("asr_language"),
             target_language=task.get("target_language"),
-            add_subtitles=bool(task.get("add_subtitles", 1)),
+            add_subtitles=task.get("add_subtitles") != 0,
+            enhance_dubbing_audio=task.get("enhance_dubbing_audio") != 0,
             translate_mode=task.get("translate_mode"),
             validate_translation=bool(task.get("validate_translation")),
             tts_mode=task.get("tts_mode"),

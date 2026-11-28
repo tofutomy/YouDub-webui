@@ -29,6 +29,7 @@ from typing import Any, Callable
 
 from pydub import AudioSegment
 
+from ._asr_punctuation import is_numeric_punctuation, merge_source_decimal_splits, numeric_alignment
 from ._time_utils import time_value_to_ms as _time_value_to_ms
 from ._time_utils import timestamp_pair_to_ms as _timestamp_pair_to_ms
 from ._time_utils import to_ms as _to_ms
@@ -195,9 +196,10 @@ def _split_long_chunk(chunk: str) -> list[str]:
         return [chunk]
     parts: list[str] = []
     current: list[str] = []
-    for char in chunk:
+    for i, char in enumerate(chunk):
         current.append(char)
-        if _SOFT_SENTENCE_PUNCTUATION.match(char) and len("".join(current).strip()) >= 40:
+        if (_SOFT_SENTENCE_PUNCTUATION.match(char) and not is_numeric_punctuation(chunk, i)
+                and len("".join(current).strip()) >= 40):
             parts.append("".join(current).strip())
             current = []
     trailing = "".join(current).strip()
@@ -231,12 +233,7 @@ def _split_text_to_sentences(text: str) -> list[str]:
         if char.isspace() and not current:
             continue
         current.append(char)
-        if _SENTENCE_PUNCTUATION.match(char):
-            # Don't treat '.' as sentence-ending if it's a decimal point
-            # (e.g. "4.5" or "3.14") to avoid incorrect splitting.
-            if char == "." and i > 0 and i + 1 < len(cleaned):
-                if cleaned[i - 1].isdigit() and cleaned[i + 1].isdigit():
-                    continue
+        if _SENTENCE_PUNCTUATION.match(char) and not is_numeric_punctuation(cleaned, i):
             chunk = "".join(current).strip()
             if chunk:
                 chunks.extend(_split_long_chunk(chunk))
@@ -281,10 +278,10 @@ def _is_cjk_char(char: str) -> bool:
     )
 
 
-def _tokens_to_text(tokens: list[str]) -> str:
+def _tokens_to_text(tokens: list[str], join_before: set[int] | None = None) -> str:
     text = ""
     previous_token = ""
-    for raw_token in tokens:
+    for i, raw_token in enumerate(tokens):
         token = str(raw_token or "").strip()
         if not token:
             continue
@@ -295,7 +292,8 @@ def _tokens_to_text(tokens: list[str]) -> str:
         previous = text[-1]
         first = token[0]
         if (
-            token in _APOSTROPHES
+            (join_before is not None and i in join_before)
+            or token in _APOSTROPHES
             or previous in _APOSTROPHES
             or (len(previous_token) == 1 and previous_token.isalpha() and token.isdigit())
             or first in _NO_SPACE_BEFORE
@@ -309,10 +307,10 @@ def _tokens_to_text(tokens: list[str]) -> str:
     return text.strip()
 
 
-def _word_items_to_utterance(items: list[dict]) -> dict | None:
+def _word_items_to_utterance(items: list[dict], join_before: set[int] | None = None) -> dict | None:
     if not items:
         return None
-    text = _tokens_to_text([item["text"] for item in items])
+    text = _tokens_to_text([item["text"] for item in items], join_before)
     if not text:
         return None
     return {
@@ -323,39 +321,40 @@ def _word_items_to_utterance(items: list[dict]) -> dict | None:
     }
 
 
-def _word_list_timestamps_to_sentences(words: list | None, timestamps: list) -> list[dict]:
+def _word_list_timestamps_to_sentences(
+    words: list | None, timestamps: list, source: str = "",
+) -> list[dict]:
     if not isinstance(words, list) or not words or not timestamps:
         return []
     if len(timestamps) < max(1, int(len(words) * 0.8)):
         return []
 
+    tokens = [str(word or "").strip() for word in words]
+    protected, join_before = numeric_alignment(tokens, source)
     utterances: list[dict] = []
     current: list[dict] = []
+    joins: set[int] = set()
 
     def emit() -> None:
-        nonlocal current
-        utterance = _word_items_to_utterance(current)
+        nonlocal current, joins
+        utterance = _word_items_to_utterance(current, joins)
         if utterance:
             utterances.append(utterance)
-        current = []
+        current, joins = [], set()
 
-    for raw_word, ts in zip(words, timestamps):
-        token = str(raw_word or "").strip()
+    for i, (token, ts) in enumerate(zip(tokens, timestamps)):
         if not token:
             continue
         pair = _timestamp_pair_to_ms(ts)
-        if pair is None:
+        if pair is None or pair[1] <= pair[0]:
             return []
-        start_ms, end_ms = pair
-        if end_ms <= start_ms:
-            return []
-        current.append({"text": token, "start_time": start_ms, "end_time": end_ms})
-        current_text = _tokens_to_text([item["text"] for item in current])
-        if (
-            _SENTENCE_PUNCTUATION.fullmatch(token)
-            or _SENTENCE_PUNCTUATION.search(token)
-            or _SOFT_SENTENCE_PUNCTUATION.fullmatch(token)
-            or _SOFT_SENTENCE_PUNCTUATION.search(token)
+        if i in join_before:
+            joins.add(len(current))
+        current.append({"text": token, "start_time": pair[0], "end_time": pair[1]})
+        if any(
+            j not in protected[i] and not is_numeric_punctuation(token, j)
+            and (_SENTENCE_PUNCTUATION.match(char) or _SOFT_SENTENCE_PUNCTUATION.match(char))
+            for j, char in enumerate(token)
         ):
             emit()
 
@@ -386,7 +385,8 @@ def _word_timestamps_to_sentences(text: str, timestamps: list) -> list[dict]:
         word_item = {"text": word, "start_time": start_ms, "end_time": end_ms}
         cur_words.append(word_item)
         cur_text.append(word)
-        if _SENTENCE_PUNCTUATION.search(word):
+        if any(_SENTENCE_PUNCTUATION.match(ch) and not is_numeric_punctuation(word, i)
+               for i, ch in enumerate(word)):
             utterances.append({
                 "text": " ".join(cur_text).strip(),
                 "start_time": cur_words[0]["start_time"],
@@ -475,14 +475,14 @@ def _convert_standard_result(result: dict, duration_ms: int) -> list[dict]:
         text = _clean_asr_text(result.get("text", ""))
         if text:
             timestamps = result.get("timestamp") or result.get("timestamps") or []
-            timestamped = _word_list_timestamps_to_sentences(result.get("words"), timestamps)
+            timestamped = _word_list_timestamps_to_sentences(result.get("words"), timestamps, text)
             if not timestamped:
                 timestamped = _timestamp_pairs_to_sentences(text, timestamps)
             if _timestamps_are_usable(timestamped, duration_ms):
                 utterances.extend(timestamped)
             else:
                 utterances.extend(_fallback_sentences_by_duration(text, duration_ms))
-    return utterances
+    return merge_source_decimal_splits(utterances, result.get("text") or "")
 
 
 def _group_chars_to_sentences(text: str, timestamps: list[dict]) -> list[dict]:
@@ -551,12 +551,7 @@ def _group_chars_to_sentences(text: str, timestamps: list[dict]) -> list[dict]:
             cur_start = c_start
         cur_end = c_end
         cur_chars.append(ch)
-        if _SENTENCE_PUNCTUATION.match(ch):
-            # Don't treat '.' as sentence-ending if it's a decimal point
-            # (e.g. "4.5" or "3.14") to avoid incorrect splitting.
-            if ch == "." and i > 0 and i + 1 < len(text):
-                if text[i - 1].isdigit() and text[i + 1].isdigit():
-                    continue
+        if _SENTENCE_PUNCTUATION.match(ch) and not is_numeric_punctuation(text, i):
             _emit()
     _emit()  # trailing chunk without sentence punctuation
     return sentences

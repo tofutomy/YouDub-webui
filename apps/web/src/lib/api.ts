@@ -77,6 +77,7 @@ export type Task = {
   asr_language: string | null
   target_language: string | null
   add_subtitles: number | null
+  enhance_dubbing_audio: number | null
   stop_requested: number | null
   translate_mode: string | null
   validate_translation: number | null
@@ -136,6 +137,7 @@ export type StageConfig = {
   asr_language: string
   target_language: string
   add_subtitles: boolean
+  enhance_dubbing_audio: boolean
   translate_mode: string
   validate_translation: boolean
   tts_mode: string

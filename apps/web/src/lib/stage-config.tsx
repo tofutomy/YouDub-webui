@@ -13,6 +13,7 @@ import {
   StopAfterTranslateCheckbox,
   TtsModeSelect,
   AddSubtitlesCheckbox,
+  EnhanceDubbingAudioCheckbox,
   FilterFillersCheckbox,
 } from "@/components/stage-config-fields"
 import {
@@ -29,6 +30,7 @@ export const DEFAULT_STAGE_CONFIG: StageConfig = {
   asr_language: DEFAULT_ASR_LANGUAGE,
   target_language: DEFAULT_TARGET_LANGUAGE,
   add_subtitles: true,
+  enhance_dubbing_audio: true,
   translate_mode: "sentence",
   validate_translation: false,
   stop_after_translate: false,
@@ -49,6 +51,7 @@ export function configFromTask(task: Task, schema?: TaskConfigSchema | null): St
     asr_language: al,
     target_language: tl,
     add_subtitles: task.add_subtitles !== 0,
+    enhance_dubbing_audio: task.enhance_dubbing_audio !== 0,
     translate_mode: task.translate_mode || "sentence",
     validate_translation: task.validate_translation === 1,
     stop_after_translate: task.stop_after_translate === 1,
@@ -223,6 +226,15 @@ export const STAGE_FIELDS: Record<string, StageFieldDef[]> = {
         <AddSubtitlesCheckbox
           checked={config.add_subtitles}
           onChange={(v) => onChange({ add_subtitles: v })}
+        />
+      ),
+    },
+    {
+      keys: ["enhance_dubbing_audio"],
+      render: ({ config, onChange }) => (
+        <EnhanceDubbingAudioCheckbox
+          checked={config.enhance_dubbing_audio}
+          onChange={(v) => onChange({ enhance_dubbing_audio: v })}
         />
       ),
     },

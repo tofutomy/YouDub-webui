@@ -75,9 +75,12 @@ class PoEEntries(HTMLParser):
         self.current = None
         self.records = defaultdict(set)
         self.in_type_line = False
+        self.in_strong = False
 
     def handle_starttag(self, tag, items):
         attrs = dict(items)
+        if tag == "strong":
+            self.in_strong = True
         if tag == "span" and self.current and "uniqueTypeLine" in (attrs.get("class") or "").split():
             self.in_type_line = True
         if tag != "a":
@@ -89,7 +92,9 @@ class PoEEntries(HTMLParser):
             (self.category in ("gems", "support") and "GemEffects" in hover)
             or (self.category == "unique" and "UniqueItem" in classes)
             or (self.category == "currency" and classes & {"currencyitem", "item_currency"})
-            or (self.category == "keystones" and "PassiveSkills" in hover)
+            or (self.category in ("keystones", "notables") and "PassiveSkills" in hover)
+            or (self.category == "bases" and "BaseItemTypes" in hover and "whiteitem" in classes)
+            or (self.category == "mercenaries" and self.in_strong)
         )
         path = urlsplit(attrs.get("href") or "")
         parts = path.path.strip("/").split("/")
@@ -102,6 +107,8 @@ class PoEEntries(HTMLParser):
             self.current[1].append(data)
 
     def handle_endtag(self, tag):
+        if tag == "strong":
+            self.in_strong = False
         if tag == "span" and self.in_type_line:
             self.in_type_line = False
         if tag == "a" and self.current:
@@ -130,6 +137,22 @@ def trade_stats(payload):
     }
 
 
+def add_poe1_names(pack: Dictionary, source: Sources):
+    pages = [
+        ("notables", "Notable", 350), ("mercenaries", "Mercenaries", 10),
+        ("bases", "Body_Armours", 65), ("bases", "Rings", 20), ("bases", "Amulets", 12),
+        ("bases", "Helmets", 30), ("bases", "Gloves", 25), ("bases", "Boots", 25),
+        ("bases", "Belts", 8), ("bases", "Shields", 35),
+    ]
+    for category, page, minimum in pages:
+        urls = tuple(f"https://poedb.tw/{locale}/{page}" for locale in ("us", "cn"))
+        languages = [
+            poe_entries(source.get(url, f"poe1_{locale}_{page}"), category)
+            for locale, url in zip(("en", "zh"), urls)
+        ]
+        pack.add(f"{category}_{page.lower()}" if category == "bases" else category, urls, *languages, minimum=minimum)
+
+
 def poe(source: Sources, number: int):
     site = "https://poedb.tw" if number == 1 else "https://poe2db.tw"
     trade = "trade" if number == 1 else "trade2"
@@ -145,6 +168,8 @@ def poe(source: Sources, number: int):
         en_entries = poe_entries(source.get(en, f"poe{number}_en_{category}"), category)
         zh_entries = poe_entries(source.get(zh, f"poe{number}_zh_{category}"), category)
         pack.add(category, (en, zh), en_entries, zh_entries, minimum=minimum)
+    if number == 1:
+        add_poe1_names(pack, source)
     en = f"https://www.pathofexile.com/api/{trade}/data/stats"
     zh = f"https://poe.game.qq.com/api/{trade}/data/stats"
     en_stats = trade_stats(source.get(en, f"poe{number}_en_stats"))
@@ -262,7 +287,8 @@ def save_pack(path: Path, payload: dict):
     if path.is_file():
         previous = json.loads(path.read_text(encoding="utf-8"))
         # 保留人工核对的译名、别名和来源，只刷新资料站数据。
-        for field in ("name", "aliases", "fallback_terms", "overrides", "curated_sources", "curated_locale"):
+        for field in ("name", "aliases", "fallback_terms", "overrides", "curated_sources", "curated_locale",
+                      "speech_corrections", "community_aliases"):
             if field in previous:
                 payload[field] = previous[field]
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -107,6 +107,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE tasks ADD COLUMN target_language TEXT")
         if "add_subtitles" not in task_columns:
             conn.execute("ALTER TABLE tasks ADD COLUMN add_subtitles INTEGER DEFAULT 1")
+        if "enhance_dubbing_audio" not in task_columns:
+            conn.execute("ALTER TABLE tasks ADD COLUMN enhance_dubbing_audio INTEGER DEFAULT 1")
         if "asr_model" not in task_columns:
             conn.execute("ALTER TABLE tasks ADD COLUMN asr_model TEXT")
         if "stop_requested" not in task_columns:

@@ -24,6 +24,7 @@ DEFAULT_TASK_CONFIG: dict[str, Any] = {
     "asr_language": DEFAULT_ASR_LANGUAGE,
     "target_language": DEFAULT_TARGET_LANGUAGE,
     "add_subtitles": True,
+    "enhance_dubbing_audio": True,
     "translate_mode": "sentence",
     "validate_translation": False,
     "stop_after_translate": False,
@@ -50,8 +51,11 @@ ASR_MODEL_OPTIONS: list[dict[str, Any]] = [
     {"value": "funasr:iic/SenseVoiceSmall", "label": {"zh": "SenseVoiceSmall", "en": "SenseVoiceSmall"}},
     {"value": "funasr:FunAudioLLM/Fun-ASR-Nano-2512", "label": {"zh": "Fun-ASR-Nano", "en": "Fun-ASR-Nano"}},
     {"value": "qwen3asr:Qwen/Qwen3-ASR-1.7B", "label": {"zh": "Qwen3-ASR", "en": "Qwen3-ASR"}},
-    {"value": "arkasr:AutoArk-AI/ARK-ASR-3B", "label": {"zh": "ARK-ASR-3B", "en": "ARK-ASR-3B"}},
+    {"value": "arkasr:AutoArk-AI/ARK-ASR-3B", "label": {"zh": "ARK-ASR-3B（不适合多人）", "en": "ARK-ASR-3B (not suited to multiple speakers)"}},
     {"value": "mossaudio:MOSS-Audio-4B-Instruct", "label": {"zh": "MOSS-Audio-4B", "en": "MOSS-Audio-4B"}},
+    {"value": "parakeet:tdt-0.6b-v3-int8", "label": {"zh": "Parakeet TDT 0.6B v3 INT8", "en": "Parakeet TDT 0.6B v3 INT8"}},
+    {"value": "granite:5.0-470m-turboctc", "label": {"zh": "Granite Speech 5.0 470M TurboCTC", "en": "Granite Speech 5.0 470M TurboCTC"}},
+    {"value": "granite:5.0-2b", "label": {"zh": "Granite Speech 5.0 2B", "en": "Granite Speech 5.0 2B"}},
 ]
 
 
@@ -278,18 +282,34 @@ def build_task_config_schema() -> dict[str, Any]:
                     "options": [
                         {
                             "value": "controllable_clone",
-                            "label": {"zh": "可控声音克隆（默认）", "en": "Controllable clone (default)"},
+                            "label": {"zh": "VoxCPM2 可控声音克隆（默认）", "en": "VoxCPM2 controllable clone (default)"},
                             "description": {
-                                "zh": "从参考音频提取音色克隆，支持风格控制指令。",
-                                "en": "Clones timbre from reference audio. Supports style control instructions.",
+                                "zh": "原生 48kHz，从参考音频提取音色克隆，支持风格控制指令。",
+                                "en": "Native 48kHz. Clones timbre from reference audio and supports style control instructions.",
                             },
                         },
                         {
                             "value": "hifi_clone",
-                            "label": {"zh": "高保真克隆（最高保真度）", "en": "Hi-Fi clone (highest fidelity)"},
+                            "label": {"zh": "VoxCPM2 高保真克隆", "en": "VoxCPM2 Hi-Fi clone"},
                             "description": {
                                 "zh": "使用参考音频+精确文本实现最高保真度克隆，控制指令会被忽略。",
                                 "en": "Uses reference audio + transcript for maximum fidelity. Style control is ignored.",
+                            },
+                        },
+                        {
+                            "value": "qwen3_xvec",
+                            "label": {"zh": "Qwen3-TTS 声纹克隆（抗炸麦）", "en": "Qwen3-TTS x-vector clone (clean)"},
+                            "description": {
+                                "zh": "Qwen3-TTS-1.7B-Base 仅提取声纹向量克隆，不依赖原文，不易复刻炸麦与底噪，中英混读更稳。",
+                                "en": "Qwen3-TTS-1.7B-Base using speaker embedding only; avoids copying mic clipping/noise with stable pronunciation.",
+                            },
+                        },
+                        {
+                            "value": "qwen3_icl",
+                            "label": {"zh": "Qwen3-TTS 高保真克隆（ICL）", "en": "Qwen3-TTS ICL clone (expressive)"},
+                            "description": {
+                                "zh": "Qwen3-TTS-1.7B-Base 结合参考音频与原文克隆，情绪和韵律更饱满（短句自动回退声纹模式）。",
+                                "en": "Qwen3-TTS-1.7B-Base using reference audio + transcript for richer prosody and emotion.",
                             },
                         },
                     ],
@@ -308,7 +328,20 @@ def build_task_config_schema() -> dict[str, Any]:
                     "scope": "global",
                     "label": {"zh": "添加字幕", "en": "Add subtitles"},
                     "default": True,
-                }
+                },
+                {
+                    "id": "enhance_dubbing_audio",
+                    "key": "enhance_dubbing_audio",
+                    "keys": ["enhance_dubbing_audio"],
+                    "type": "boolean",
+                    "scope": "global",
+                    "label": {"zh": "配音圆润与防炸修复", "en": "Smooth dubbing & de-clip audio"},
+                    "hint": {
+                        "zh": "混入背景音前自适应去削波、柔化刺耳频段并防破音，正常人声几乎无影响。",
+                        "en": "Adaptively de-clips, smooths harsh upper-mid grit, and limits peaks before BGM mixing without dulling clean voices.",
+                    },
+                    "default": True,
+                },
             ],
         },
     ]

@@ -25,6 +25,7 @@ from typing import Any
 import numpy as np
 from pydub import AudioSegment
 
+from ._asr_punctuation import is_numeric_punctuation
 from ._time_utils import to_ms as _to_ms
 from ._lang_map import LANG_TO_ARK_ASR as _LANG_MAP
 
@@ -136,7 +137,12 @@ def release_model() -> None:
     _MODEL = None
     _PROCESSOR = None
     _TOKENIZER = None
+    _clear_gpu_cache()
+    _cleanup_spawn_children()
+    logger.info("ARK-ASR-3B models released from GPU memory")
 
+
+def _clear_gpu_cache() -> None:
     for _ in range(3):
         gc.collect()
     try:
@@ -147,8 +153,6 @@ def release_model() -> None:
     except Exception:
         pass
 
-    _cleanup_spawn_children()
-    logger.info("ARK-ASR-3B models released from GPU memory")
 
 
 def _cleanup_spawn_children() -> None:
@@ -200,14 +204,14 @@ def _load_vad_model():
     return _VAD_MODEL
 
 
-def _vad_segments(audio_path: str, duration_ms: int = 0) -> list[tuple[int, int]]:
+def _vad_segments(audio_path: str, duration_ms: int = 0, *,
+                  audio: AudioSegment | None = None) -> list[tuple[int, int]]:
     """Run FSMN-VAD and return ``[(start_ms, end_ms), ...]`` segments.
 
     Each segment is guaranteed ≤ 30 000 ms to satisfy ARK-ASR-3B's
     ``audio_max_length = 30 * 16000`` limit.  Segments shorter than
-    200 ms are dropped (likely noise).  If VAD returns no segments or
-    a single segment covering ≥90% of the audio, falls back to
-    fixed-size 30s slicing.
+    200 ms are dropped (likely noise). If VAD returns no segments,
+    fall back to fixed-size 30s slicing.
     """
     vad = _load_vad_model()
     result = vad.generate(
@@ -217,39 +221,60 @@ def _vad_segments(audio_path: str, duration_ms: int = 0) -> list[tuple[int, int]
 
     raw_segments: list[tuple[int, int]] = []
     for item in result:
-        ts = item.get("timestamp") or []
+        ts = item.get("value", item.get("timestamp")) or []
         for pair in ts:
             if not isinstance(pair, (list, tuple)) or len(pair) < 2:
                 continue
-            start_ms = int(pair[0])
-            end_ms = int(pair[1])
+            try:
+                start_ms = max(0, int(pair[0]))
+                end_ms = min(int(pair[1]), duration_ms) if duration_ms else int(pair[1])
+            except (TypeError, ValueError, OverflowError):
+                continue
             if end_ms <= start_ms:
                 continue
             if end_ms - start_ms < 200:
                 continue
             raw_segments.append((start_ms, end_ms))
 
-    # VAD 失败兜底
-    if duration_ms > 0 and len(raw_segments) <= 1:
-        if not raw_segments or raw_segments[0][1] - raw_segments[0][0] > duration_ms * 0.9:
-            logger.warning(
-                "VAD returned %d segment(s) for %d ms audio, "
-                "falling back to fixed 30s slicing",
-                len(raw_segments), duration_ms,
-            )
-            return _force_split(duration_ms)
+    if duration_ms > 0 and not raw_segments:
+        logger.warning("ARK-ASR: VAD returned no segments, falling back to fixed 30s slicing")
+        return _force_split(duration_ms)
 
-    # 拆分超过 30s 的段
-    MAX_MS = 30_000
+    # FSMN 在上限处也会返回两个首尾相接的区间。把连续的原声合起来后，
+    # 有必要在模型上限切块时，在附近找较安静的位置下刀。
+    max_ms, min_ms = 30000, 200
+    speech: list[tuple[int, int]] = []
+    for start_ms, end_ms in sorted(raw_segments):
+        if speech:
+            previous_start, previous_end = speech[-1]
+            gap = start_ms - previous_end
+            touching_limit = gap == 0 and previous_end - previous_start >= max_ms - 500
+            close_short_spans = gap <= 450 and end_ms - previous_start <= 12000
+            if gap < 0 or touching_limit or close_short_spans:
+                speech[-1] = previous_start, max(previous_end, end_ms)
+                continue
+        speech.append((start_ms, end_ms))
+
     segments: list[tuple[int, int]] = []
-    for start_ms, end_ms in raw_segments:
-        while end_ms - start_ms > MAX_MS:
-            segments.append((start_ms, start_ms + MAX_MS))
-            start_ms += MAX_MS
+    for start_ms, end_ms in speech:
+        while end_ms - start_ms > max_ms:
+            limit = min(start_ms + max_ms, end_ms - min_ms)
+            cut = _quiet_cut(audio, limit) if audio is not None else limit
+            segments.append((start_ms, cut))
+            start_ms = cut
         segments.append((start_ms, end_ms))
-
     return segments
 
+
+def _quiet_cut(audio: AudioSegment, limit_ms: int) -> int:
+    """在截断上限之前约 1 秒寻找安静的词间边缘。"""
+    # 120 ms 窗防止把一个低能量采样点误当成停顿。
+    positions = range(limit_ms, max(60, limit_ms - 1200), -20)
+    levels = [(audio[pos - 60:pos + 60].rms, pos) for pos in positions]
+    if not levels:
+        return limit_ms
+    best, position = min(levels, key=lambda entry: entry[0])
+    return position if best < levels[0][0] * 0.5 else limit_ms
 
 def _force_split(duration_ms: int, chunk_ms: int = 30_000) -> list[tuple[int, int]]:
     """Split audio into fixed-size chunks, ignoring VAD."""
@@ -268,15 +293,14 @@ def _force_split(duration_ms: int, chunk_ms: int = 30_000) -> list[tuple[int, in
 # ---------------------------------------------------------------------------
 
 def _extract_segment(
-    audio_path: str, start_ms: int, end_ms: int, sr: int = 16000
+    audio: AudioSegment, start_ms: int, end_ms: int, sr: int = 16000
 ) -> np.ndarray:
     """Extract a time segment from *audio_path* as a float32 numpy array.
 
-    Uses pydub for format-agnostic loading, then slices by ms offsets.
+    Slices the preloaded audio by millisecond offsets.
     Returns a 1-D float32 array normalised to [-1, 1].
     """
-    audio = AudioSegment.from_file(audio_path)
-    segment = audio[start_ms:end_ms]
+    segment = audio[start_ms:end_ms].set_sample_width(2)
 
     samples = np.array(segment.get_array_of_samples(), dtype=np.float32)
     if segment.channels == 2:
@@ -369,8 +393,6 @@ def _transcribe_chunk(
 # 句子级拆分
 # ---------------------------------------------------------------------------
 
-_SENTENCE_END_RE = re.compile(r'(?<=[.!?\u3002\uff01\uff1f])\s+')
-
 def _split_text_to_sentences(text: str) -> list[str]:
     """Split *text* into sentences by sentence-ending punctuation.
 
@@ -381,12 +403,11 @@ def _split_text_to_sentences(text: str) -> list[str]:
         return []
 
     # 按句末标点切分，保留标点
-    # 使用正向后顾断言：在标点后、空白前切分
     parts: list[str] = []
     current: list[str] = []
-    for ch in text:
+    for i, ch in enumerate(text):
         current.append(ch)
-        if ch in '.!?!\u3002\uff01\uff1f\uff1b':
+        if ch in '.!?!\u3002\uff01\uff1f\uff1b' and not is_numeric_punctuation(text, i):
             chunk = ''.join(current).strip()
             if chunk:
                 parts.append(chunk)
@@ -445,6 +466,51 @@ def _distribute_utterances(
 # 公开接口
 # ---------------------------------------------------------------------------
 
+def _load_forced_aligner(language: str, device: str):
+    if language not in {"en", "zh", "ja"}:
+        return None
+
+    from ..config import DATA_DIR, MODEL_CACHE_DIR
+
+    local = next((p for p in (
+        MODEL_CACHE_DIR / "models/Qwen/Qwen3-ForcedAligner-0.6B",
+        DATA_DIR / "asr-models/granite-aligner",
+    ) if (p / "config.json").is_file()), None)
+    if local is None:
+        logger.info("ARK-ASR: 未找到本地强制对齐模型，使用语音区间和标点")
+        return None
+
+    import torch
+    from qwen_asr import Qwen3ForcedAligner
+
+    return Qwen3ForcedAligner.from_pretrained(
+        str(local), dtype=torch.bfloat16 if device.startswith("cuda") else torch.float32, device_map=device,
+    )
+
+
+def _align_utterances(aligner, audio_array: np.ndarray, text: str, start_ms: int,
+                      end_ms: int, language: str) -> list[dict[str, Any]]:
+    from .qwen3_asr import _group_words_to_utterances
+
+    items = aligner.align(audio=(audio_array, 16000), text=text, language=_LANG_MAP[language])[0].items
+    words = [
+        {"text": item.text, "start_time": min(end_ms, start_ms + max(0, _to_ms(item.start_time))),
+         "end_time": min(end_ms, start_ms + max(0, _to_ms(item.end_time)))}
+        for item in items
+    ]
+    utterances = _group_words_to_utterances(words, text, apply_protection=False)
+    # 对齐器可能跳过句子或给出零时长。保留原文并使用该块的语音边界兜底。
+    compact = "".join(text.split())
+    if "".join("".join(u["text"].split()) for u in utterances) != compact:
+        return []
+    previous_end = start_ms
+    for u in utterances:
+        if not previous_end <= u["start_time"] < u["end_time"] <= end_ms:
+            return []
+        previous_end = u["end_time"]
+    return utterances
+
+
 def recognize_speech(
     vocals_file: Path, session: Path, language: str, *, model_id: str | None = None
 ) -> Path:
@@ -453,7 +519,7 @@ def recognize_speech(
     Pipeline:
     1. Run ``fsmn-vad`` to get time-stamped speech segments.
     2. For each segment, extract audio and transcribe with ARK-ASR-3B.
-    3. Assemble ``asr.json`` with VAD timestamps as sentence-level boundaries.
+    3. Align recognized sentences to words with the local checkpoint when available.
 
     Returns the path to ``metadata/asr.json``.
     """
@@ -464,71 +530,68 @@ def recognize_speech(
         return output_file
 
     vocals_path = str(vocals_file)
-    duration_ms = len(AudioSegment.from_file(vocals_file))
-
-    # Step 1: VAD 切段
+    audio = AudioSegment.from_file(vocals_file)
+    duration_ms = len(audio)
     logger.info("ARK-ASR: running FSMN-VAD on %s", vocals_file.name)
-    segments = _vad_segments(vocals_path, duration_ms=duration_ms)
+    segments = _vad_segments(vocals_path, duration_ms=duration_ms, audio=audio)
     if not segments:
-        segments = [(0, duration_ms)]
+        segments = _force_split(duration_ms)
 
-    # Step 2: 加载模型
     model, processor, tokenizer = _load_model()
     device = _resolve_device()
     dtype = next(model.parameters()).dtype
     bad_words_ids = _build_bad_words_ids(tokenizer)
-
-    # Step 3: 逐段识别
-    utterances: list[dict[str, Any]] = []
-    full_text_parts: list[str] = []
-    ark_lang = _LANG_MAP.get(language)
-
+    chunks = []
     for idx, (start_ms, end_ms) in enumerate(segments):
-        audio_array = _extract_segment(vocals_path, start_ms, end_ms)
-        if audio_array.size == 0:
-            continue
-
-        text = _transcribe_chunk(
-            audio_array, model, processor, tokenizer, bad_words_ids, device, dtype
-        )
-        if not text:
-            continue
-
-        # 按句末标点拆分长段，按比例分配时间戳
-        chunk_utterances = _distribute_utterances(text, start_ms, end_ms)
-        utterances.extend(chunk_utterances)
-        full_text_parts.append(text)
-
+        audio_array = _extract_segment(audio, start_ms, end_ms)
+        text = ""
+        if audio_array.size:
+            text = _transcribe_chunk(audio_array, model, processor, tokenizer, bad_words_ids, device, dtype)
+        chunks.append({"start_ms": start_ms, "end_ms": end_ms, "index": idx, "text": text})
         if (idx + 1) % 10 == 0:
             logger.info("ARK-ASR: processed %d/%d segments", idx + 1, len(segments))
 
-    if not utterances:
+    if not any(chunk["text"] for chunk in chunks):
         raise RuntimeError("ARK-ASR-3B did not produce any utterances.")
 
-    # Step 4: 保存原始结果
-    duration_ms = len(AudioSegment.from_file(vocals_file))
+    # 先释放识别模型再加载对齐器，避免两个模型同时占用显存。
+    del model, processor, tokenizer
+    release_model()
+    try:
+        aligner = _load_forced_aligner(language, device)
+    except (ImportError, OSError, RuntimeError, ValueError):
+        logger.warning("ARK-ASR: 强制对齐器加载失败，使用语音区间和标点", exc_info=True)
+        aligner = None
+
+    utterances: list[dict[str, Any]] = []
+    try:
+        for chunk in chunks:
+            text = chunk["text"]
+            if not text:
+                continue
+            start_ms, end_ms = chunk["start_ms"], chunk["end_ms"]
+            aligned = []
+            if aligner is not None:
+                try:
+                    audio_array = _extract_segment(audio, start_ms, end_ms)
+                    aligned = _align_utterances(aligner, audio_array, text, start_ms, end_ms, language)
+                except (RuntimeError, ValueError, IndexError):
+                    logger.warning("ARK-ASR: 第 %d 块对齐失败，使用语音区间和标点", chunk["index"] + 1, exc_info=True)
+            chunk["timing"] = "forced_alignment" if aligned else "proportional"
+            utterances.extend(aligned or _distribute_utterances(text, start_ms, end_ms))
+    finally:
+        if aligner is not None:
+            del aligner
+            _clear_gpu_cache()
+
+    full_text = " ".join(chunk["text"] for chunk in chunks if chunk["text"])
     raw_output = metadata_dir / "asr.raw.arkasr.json"
     raw_output.write_text(
-        json.dumps(
-            {
-                "segments": [
-                    {"start_ms": s, "end_ms": e, "index": i,
-                     "text": full_text_parts[i] if i < len(full_text_parts) else ""}
-                    for i, (s, e) in enumerate(segments)
-                ],
-                "full_text": " ".join(full_text_parts),
-                "utterances": utterances,
-                "language": language,
-                "model": "AutoArk-AI/ARK-ASR-3B",
-            },
-            ensure_ascii=False,
-            indent=2,
-        ),
+        json.dumps({"segments": chunks, "full_text": full_text, "utterances": utterances,
+                    "language": language, "model": "AutoArk-AI/ARK-ASR-3B"}, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
 
-    # Step 5: 写入 asr.json
-    full_text = " ".join(full_text_parts)
     payload = {
         "audio_info": {"duration": duration_ms},
         "result": {

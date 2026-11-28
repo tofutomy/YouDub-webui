@@ -278,7 +278,10 @@ def fix_asr_sentences(asr_file: Path, session: Path,
         return output_file
 
     data = json.loads(Path(asr_file).read_text(encoding="utf-8"))
-    utterances = data["result"]["utterances"]
+    from ._asr_punctuation import merge_source_decimal_splits
+
+    result = data["result"]
+    utterances = merge_source_decimal_splits(result["utterances"], result.get("text") or "")
     duration = data.get("audio_info", {}).get("duration", 0)
 
     new_utts = _normalize(utterances)

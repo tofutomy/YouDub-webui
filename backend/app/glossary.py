@@ -178,7 +178,10 @@ def _game_index(path: Path, _stamp: tuple[int, int]):
     effects = {_normalize(source): (source, target) for source, target in pack.get("effects", {}).items()}
     names_with_aliases = {**named, **{key: (alias, named[canonical][1])
                                        for key, (canonical, alias) in aliases.items() if canonical in named}}
-    return _WordIndex(names_with_aliases), _WordIndex(effects, effect=True), aliases
+    return (
+        _WordIndex(names_with_aliases), _WordIndex(effects, effect=True), aliases, named,
+        pack.get("speech_corrections", {}), pack.get("community_aliases", {}),
+    )
 
 
 class Glossary:
@@ -190,17 +193,32 @@ class Glossary:
         self.names = _WordIndex({})
         self.effects = _WordIndex({}, effect=True)
         self.aliases = {}
+        self.canonical_names = {}
+        self.speech_corrections = {}
+        self.community_aliases = {}
         self.revision = None
         if selected in _OPTIONS:
             path = GLOSSARY_DIR / f"{selected}.json"
             stamp = _file_stamp(path)
             if stamp:
-                self.names, self.effects, self.aliases = _game_index(path, stamp)
+                (self.names, self.effects, self.aliases,
+                 self.canonical_names, self.speech_corrections, self.community_aliases) = _game_index(path, stamp)
                 self.revision = (selected, stamp)
 
     @property
     def expanded(self) -> bool:
         return self.revision is not None
+
+    def term(self, text: str) -> tuple[str, str] | None:
+        key = _normalize(text)
+        canonical, _ = self.aliases.get(key, (key, text))
+        return self.custom.get(key) or self.custom.get(canonical) or self.canonical_names.get(canonical)
+
+    def matching_terms(self, text: str) -> list[tuple[str, str]]:
+        sample = _normalize(text)
+        matches = [pair for key, pair in self.custom.items() if _phrase_pattern(key, False).search(sample)]
+        matches.extend(self.term(source) for _, (source, _) in self.names.search(sample, set(_WORD.findall(sample))))
+        return list(dict.fromkeys(pair for pair in matches if pair is not None))
 
     def prompt(self, texts: Iterable[str]) -> str:
         sample = _normalize("\n".join(texts))

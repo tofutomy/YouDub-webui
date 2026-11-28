@@ -2,17 +2,19 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import json
 import pytest
 import numpy as np
+from pydub import AudioSegment
 
 from backend.app.adapters.ark_asr import (
+    _align_utterances,
     _build_bad_words_ids,
     _distribute_utterances,
-    _extract_segment,
     _split_text_to_sentences,
     _transcribe_chunk,
     _vad_segments,
@@ -80,6 +82,34 @@ class TestVadSegments:
         result = _vad_segments("test.wav")
         assert result == [(6000, 12000)]
 
+
+    @patch("backend.app.adapters.ark_asr._load_vad_model")
+    def test_fsmn_value_coalesces_continuous_speech_before_next_pause(self, load):
+        load.return_value.generate.return_value = [
+            {"key": "vocals", "value": [[700, 3200], [3200, 6500], [6570, 8800], [10800, 12500]]},
+        ]
+        assert _vad_segments("test.wav", 13000) == [(700, 8800), (10800, 12500)]
+
+
+    @patch("backend.app.adapters.ark_asr._load_vad_model")
+    def test_long_span_does_not_leave_a_ten_millisecond_chunk(self, load):
+        load.return_value.generate.return_value = [{"value": [[0, 30010]]}]
+        assert _vad_segments("test.wav", 31000) == [(0, 29810), (29810, 30010)]
+
+
+    @patch("backend.app.adapters.ark_asr._load_vad_model")
+    def test_adjacent_thirty_second_spans_cut_at_quiet_audio(self, load):
+        samples = np.full(60000, 1000, dtype="<i2")
+        samples[29200:29500] = 0
+        audio = AudioSegment(samples.tobytes(), frame_rate=1000, sample_width=2, channels=1)
+        load.return_value.generate.return_value = [
+            {"value": [[0, 30000], [30000, 60000]]},
+        ]
+        spans = _vad_segments("test.wav", 60000, audio=audio)
+        assert 29260 <= spans[0][1] <= 29440
+        assert spans[0][1] == spans[1][0]
+        assert spans[-1][1] == 60000
+        assert all(200 <= b - a <= 30000 for a, b in spans)
 
 # ---------------------------------------------------------------------------
 # _build_bad_words_ids
@@ -180,6 +210,11 @@ class TestTranscribeChunk:
 
 class TestRecognizeSpeech:
     """Verify the full recognize_speech pipeline with mocked components."""
+
+    @pytest.fixture(autouse=True)
+    def _skip_real_aligner(self):
+        with patch("backend.app.adapters.ark_asr._load_forced_aligner", return_value=None):
+            yield
 
     @patch("backend.app.adapters.ark_asr._vad_segments")
     @patch("backend.app.adapters.ark_asr._load_model")
@@ -362,3 +397,17 @@ class TestDistributeUtterances:
         assert result[0]["text"] == "你好。"
         assert result[1]["text"] == "世界。"
         assert result[-1]["end_time"] == 10000
+
+
+def test_word_alignment_moves_continuation_to_real_speech_time():
+    aligner = MagicMock()
+    aligner.align.return_value = [SimpleNamespace(items=[
+        SimpleNamespace(text=text, start_time=a, end_time=b)
+        for text, a, b in [("if", 9.2, 9.4), ("you", 9.4, 9.6), ("just", 9.6, 9.8),
+                            ("pick", 9.8, 10.1), ("up", 10.1, 10.3), ("anything", 10.3, 10.7)]
+    ])]
+    audio = np.zeros(12 * 16000, dtype=np.float32)
+    rows = _align_utterances(aligner, audio, "If you just pick up anything.", 140000, 152000, "en")
+    assert [(u["text"], u["start_time"], u["end_time"]) for u in rows] == [
+        ("If you just pick up anything.", 149200, 150700),
+    ]

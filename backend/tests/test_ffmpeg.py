@@ -246,3 +246,70 @@ def test_tail_freeze_keeps_dubbing_and_subtitles_through_video_end(tmp_path):
     assert abs(ffmpeg.probe_video_duration(final) - (1 + timing["tail_freeze_ms"] / 1000)) <= 0.1
     subtitle = (tmp_path / "metadata" / "subtitles.zh.srt").read_text(encoding="utf-8")
     assert ffmpeg._srt_time(timing["translation"][0]["actual_end_time"]) in subtitle
+
+
+def test_build_dubbing_mix_filter_adapts_to_audio_harshness(tmp_path):
+    """验证自适应配音修复对干净人声零 EQ 染色，对刺耳上中频自动拉高圆润修复强度，关闭时保持原混音链。"""
+    import numpy as np
+    import soundfile as sf
+
+    sr = 48000
+    t = np.linspace(0, 1.0, sr, endpoint=False, dtype=np.float32)
+
+    # 干净柔和人声：能量集中在 400Hz 核心频段
+    clean_wav = tmp_path / "clean.wav"
+    sf.write(clean_wav, 0.15 * np.sin(2 * np.pi * 400 * t), sr)
+    clean_filter, clean_strength = ffmpeg.build_dubbing_mix_filter(clean_wav, enhance_dubbing_audio=True)
+    assert clean_strength == 0.0
+    assert "adeclip=" in clean_filter
+    assert "alimiter=" in clean_filter
+    assert "equalizer=" not in clean_filter
+    assert "adeclick=" not in clean_filter
+
+    # 刺耳炸麦人声：2.2kHz 与 3.8kHz 上中频能量显著偏高
+    harsh_wav = tmp_path / "harsh.wav"
+    harsh = 0.08 * np.sin(2 * np.pi * 400 * t) + 0.12 * np.sin(2 * np.pi * 2200 * t) + 0.10 * np.sin(2 * np.pi * 3800 * t)
+    sf.write(harsh_wav, harsh, sr)
+    harsh_filter, harsh_strength = ffmpeg.build_dubbing_mix_filter(harsh_wav, enhance_dubbing_audio=True)
+    assert harsh_strength > 0.8
+    assert "adeclick=" in harsh_filter
+    assert "equalizer=f=2000" in harsh_filter
+    assert "deesser=" in harsh_filter
+
+    # 关闭修复开关时，应完整回退到原始混音滤镜链
+    off_filter, off_strength = ffmpeg.build_dubbing_mix_filter(harsh_wav, enhance_dubbing_audio=False)
+    assert off_strength == 0.0
+    assert off_filter == "[0:a]volume=1.0[a0];[1:a]volume=0.30[a1];[a0][a1]amix=inputs=2:duration=longest:normalize=0[aout]"
+
+
+def test_merge_video_rerenders_when_enhance_option_toggles(monkeypatch, tmp_path):
+    """验证切换配音修复开关后重跑 merge_video 不会误用旧的成片缓存。"""
+    session = tmp_path / "session"
+    metadata_dir = session / "metadata"
+    metadata_dir.mkdir(parents=True)
+    timings = metadata_dir / "timings.json"
+    timings.write_text(json.dumps({"translation": []}), encoding="utf-8")
+    mix_filters: list[str] = []
+
+    def fake_run(cmd, capture_output=False, text=False, check=False, **kwargs):
+        if "-filter_complex" in cmd:
+            mix_filters.append(cmd[cmd.index("-filter_complex") + 1])
+        Path(cmd[-1]).touch()
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(ffmpeg.subprocess, "run", fake_run)
+
+    # 首次默认开启修复
+    ffmpeg.merge_video(tmp_path / "v.mp4", tmp_path / "d.wav", tmp_path / "b.wav", timings, session, add_subtitles=False)
+    # 同参数再次调用应命中缓存
+    ffmpeg.merge_video(tmp_path / "v.mp4", tmp_path / "d.wav", tmp_path / "b.wav", timings, session, add_subtitles=False)
+    assert len(mix_filters) == 1
+    assert "adeclip=" in mix_filters[0]
+
+    # 关闭修复开关后应重新渲染
+    ffmpeg.merge_video(
+        tmp_path / "v.mp4", tmp_path / "d.wav", tmp_path / "b.wav", timings, session,
+        add_subtitles=False, enhance_dubbing_audio=False,
+    )
+    assert len(mix_filters) == 2
+    assert "adeclip=" not in mix_filters[1]

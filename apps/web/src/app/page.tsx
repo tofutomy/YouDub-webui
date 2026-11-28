@@ -53,6 +53,7 @@ const STRING_CONFIG_KEYS: (keyof StageConfig)[] = [
 ]
 const BOOLEAN_CONFIG_KEYS: (keyof StageConfig)[] = [
   "add_subtitles",
+  "enhance_dubbing_audio",
   "validate_translation",
   "stop_after_translate",
   "filter_fillers",

@@ -1,0 +1,237 @@
+import json
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from backend.app.adapters.game_term_correction import (
+    apply_game_term_corrections, correct_game_terms, reconcile_game_term_translations,
+)
+from backend.app.adapters.openai_translate import resolve_game_term_candidates, translate_asr
+from backend.app.adapters.youtube_assets import CAPTION, CAPTION_INFO, Cue, apply_caption_corrections
+from backend.app.glossary import select_glossary
+from backend.app.sources import get_source_for_task
+
+
+def _utterances(*texts):
+    return [
+        {"text": text, "start_time": index * 5000, "end_time": (index + 1) * 5000, "speaker": "1"}
+        for index, text in enumerate(texts)
+    ]
+
+
+def test_voltaxic_terms_reach_the_chinese_translation(tmp_path):
+    rows = _utterances(
+        "auger the scepter on gil's harmony and a vol taxic rift bow on any bow wielding mercenary.",
+        "tornado shot has better scaling than something like a many shot.",
+        "now there were nerfs to emmy's embrace and fire rest stacking.",
+    )
+    path = tmp_path / "metadata" / "asr_fixed.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps({"result": {"utterances": rows}}), encoding="utf-8")
+    (tmp_path / CAPTION_INFO).write_text('{"kind":"automatic"}', encoding="utf-8")
+    (tmp_path / CAPTION).write_text(
+        "WEBVTT\n\n00:00:00.000 --> 00:00:04.900\n"
+        "auger the scepter Ungil's harmony and a full toxic rift bow on any bow wielding mercenary.\n",
+        encoding="utf-8",
+    )
+    (path.parent / "ytdlp_info.json").write_text('{"title":"Voltaxic Sniper [Path of Exile 3.30]"}', encoding="utf-8")
+
+    assert apply_caption_corrections(path, tmp_path, "poe1", "") == 1
+    assert apply_game_term_corrections(path, tmp_path, "poe1", "") == (4, 0)
+    fixed = json.loads(path.read_text(encoding="utf-8"))
+    assert fixed["source_caption_corrections"][0]["term"] == "Ungil's Harmony"
+    assert [record["term"] for record in fixed["game_term_corrections"]] == [
+        "Augyre", "Voltaxic Rift", "Manyshot", "Enmity's Embrace",
+    ]
+    for fixed_row, original in zip(fixed["result"]["utterances"], rows):
+        assert {key: value for key, value in fixed_row.items() if key != "text"} == {
+            key: value for key, value in original.items() if key != "text"
+        }
+
+    source = get_source_for_task({"url": "https://www.youtube.com/watch?v=abcdefghijk",
+                                  "asr_language": "en", "target_language": "zh"})
+    settings = {"base_url": "http://localhost", "api_key": "test", "model": "test",
+                "translate_mode": "batch", "translation_glossary": "poe1"}
+
+    def answer(client, model, system, user):
+        for term in ("Augyre => 占星", "Ungil's Harmony => 恩吉尔的和谐",
+                     "Manyshot => 连珠射手", "Enmity's Embrace => 敌意的怀抱"):
+            assert term in system
+        if system.startswith("You output strict JSON only."):
+            return {"summary": "光环师配装", "corrections": [
+                {"wrong": "emmy's embrace", "correct": "Emperor's Embrace"},
+            ]}
+        return {"translations": ["Augyre 和 Gil’s Harmony。", "Manyshot 的成长。", "Emperor's Embrace 被削弱。"]}
+
+    with patch("backend.app.adapters.openai_translate._client"), patch(
+        "backend.app.adapters.openai_translate._call_json", side_effect=answer,
+    ):
+        output = translate_asr(path, tmp_path, settings, source)
+    assert [row["dst"] for row in json.loads(output.read_text(encoding="utf-8"))["translation"]] == [
+        "占星 和 恩吉尔的和谐。", "连珠射手 的成长。", "敌意的怀抱 被削弱。",
+    ]
+
+
+def test_common_words_and_low_evidence_stay_in_the_transcript():
+    rows = _utterances("I used an auger to drill a hole.", "How many shot attempts did the mercenary have?",
+                       "His enemies embrace him after the duel.", "The spell smites every monster.",
+                       "A many 10 shot skill will keep the bow mercenary busy.")
+    original = [dict(row) for row in rows]
+    corrections, review = correct_game_terms(rows, select_glossary("poe1", {}), source_text="PoE 1 Smite")
+    assert rows == original
+    assert not corrections
+    assert {case["from"] for case in review} == {"many shot", "enemies embrace"}
+
+
+def test_model_is_limited_to_candidates_with_support():
+    glossary = select_glossary("poe1", {})
+    rows = _utterances("Next you can use mage blood to improve the flask setup.")
+    cases = []
+
+    def resolve(requests):
+        cases.extend(requests)
+        return {requests[0]["id"]: 99}
+
+    original = rows[0]["text"]
+    corrected, review = correct_game_terms(rows, glossary, source_text="Mageblood flask guide", resolve=resolve)
+    assert rows[0]["text"] == original
+    assert not corrected
+    assert len(review) == len(cases) == 1
+    assert cases[0]["candidates"][0]["term"] == "Mageblood"
+
+    corrected, review = correct_game_terms(
+        rows, glossary, source_text="Mageblood flask guide", resolve=lambda requests: {requests[0]["id"]: 0},
+    )
+    assert "Mageblood" in rows[0]["text"]
+    assert corrected[0]["evidence"].endswith("模型核对")
+    assert not review
+
+
+def test_resolver_keeps_ambiguous_ids_and_provider_failure_unresolved():
+    settings = {"base_url": "http://localhost", "api_key": "test", "model": "test"}
+    with patch("backend.app.adapters.openai_translate._client"), patch(
+        "backend.app.adapters.openai_translate._call_json",
+        return_value={"choices": [{"id": 0, "candidate": 1}, {"id": 0, "candidate": 2},
+                                  {"id": 1, "candidate": 0}, {"id": True, "candidate": 3}]},
+    ):
+        assert resolve_game_term_candidates([{}], settings) == {1: 0}
+    with patch("backend.app.adapters.openai_translate._client", side_effect=ValueError):
+        assert resolve_game_term_candidates([{}], settings) == {}
+
+
+def test_new_game_name_works_without_a_handwritten_speech_variant(tmp_path, monkeypatch):
+    monkeypatch.setattr("backend.app.glossary.GLOSSARY_DIR", tmp_path)
+    (tmp_path / "diablo4.json").write_text(
+        '{"terms":{"Bone Spear":"骨矛","Iron Grip":"钢铁之握","Skill Gem":"技能宝石","Sniper":"狙击手"}}',
+        encoding="utf-8",
+    )
+    glossary = select_glossary("diablo4", {})
+    rows = _utterances("Equip bonespear for this fight.", "Plain speech about an iron grip.",
+                       "Important: raise all skill gems.", "The sniper's weapon fired.")
+    cues = [Cue(start=0, end=4200, text="Equip Bone Spear for this fight."),
+            Cue(start=10000, end=14000, text="Important: raise all Skill Gems."),
+            Cue(start=15000, end=19000, text="The Sniper's weapon fired.")]
+    corrections, review = correct_game_terms(rows, glossary, cues=cues)
+    assert not review
+    assert len(corrections) == 1
+    assert rows[0]["text"] == "Equip Bone Spear for this fight."
+    assert rows[1]["text"] == "Plain speech about an iron grip."
+    assert rows[2]["text"] == "Important: raise all skill gems."
+    assert rows[3]["text"] == "The sniper's weapon fired."
+
+
+def test_whole_translation_is_checked_without_an_asr_edit(tmp_path, monkeypatch):
+    monkeypatch.setattr("backend.app.glossary.GLOSSARY_DIR", tmp_path)
+    (tmp_path / "diablo4.json").write_text(json.dumps({"terms": {
+        "Bone Spear": "骨矛", "The Black River": "黑河", "Frost Bolt": "寒冰弹", "Red Ring": "红戒",
+        "Instinct": "本能", "Unnatural Instinct": "超自然本能", "Start": "开始",
+    }}, ensure_ascii=False), encoding="utf-8")
+    glossary = select_glossary("diablo4", {})
+    texts = ["I use bonespear with black river and frost bolt.", "I use Red Ring.", "The boss side steps.",
+             "I equip a natural instinct.", "We have start here for example."]
+    translations = ["我用 Bone Spear、Black River 和远程技能。", "我用赤色圆环。",
+                    "Boss 躲开了 Frost Bolt 和 Odd Relic。", "我装备了 Natural Instinct。", "比如这里有 Start。"]
+    report = reconcile_game_term_translations(
+        _utterances(*texts), texts, translations, glossary, {}, [SimpleNamespace(src="Red Ring", dst="赤色圆环")],
+    )
+    assert translations == ["我用 骨矛、黑河 和远程技能。", "我用红戒。",
+                            "Boss 躲开了 Frost Bolt 和 Odd Relic。", "我装备了 Natural Instinct。", "比如这里有 Start。"]
+    assert {row["term"] for row in report["corrections"]} == {"Bone Spear", "The Black River", "Red Ring"}
+    assert [row["term"] for row in report["review"]] == ["Frost Bolt", "Frost Bolt", "Odd Relic", "Natural Instinct", "Start"]
+    assert report["review"][-2]["candidates"] == ["Unnatural Instinct"]
+
+
+def test_translation_uses_recent_reference_and_aligned_caption(tmp_path, monkeypatch):
+    monkeypatch.setattr("backend.app.glossary.GLOSSARY_DIR", tmp_path)
+    (tmp_path / "poe1.json").write_text(json.dumps({"terms": {
+        "Amber Strands": "琥珀束丝", "Manifold Ring": "集成戒指", "Cinderswallow Urn": "灰烬之瓮",
+        "Hinekora's Lock": "辛格拉的发辫",
+    }}, ensure_ascii=False), encoding="utf-8")
+    glossary = select_glossary("poe1", {})
+    texts = [
+        "You need the amber strands and Hinekora's Lock.", "When your strands are on that Manifold Ring.",
+        "Check what he and a cora looks like.", "I also use center swallow with my flask setup.",
+        "The strands on this second setup are different.",
+    ]
+    rows = _utterances(*texts)
+    rows[-1].update(start_time=70000, end_time=72000)
+    dst = [
+        "你要有琥珀束丝和辛格拉的发辫。", "你在 Manifold 戒指上有 Amber Strands 时。",
+        "看和 Hinekora 一起用的效果。", "我的药剂配置还会用 Cinderswallow Urn。",
+        "这里的 Amber Strands 是不同的。",
+    ]
+    report = reconcile_game_term_translations(rows, texts, dst, glossary, {}, cues=[
+        Cue(start=10200, end=14000, text="Check what Hinekora's looks like."),
+        Cue(start=15500, end=18500, text="I also use Cinderswallow with my flask setup."),
+    ])
+    assert dst == [
+        "你要有琥珀束丝和辛格拉的发辫。", "你在 集成戒指上有 琥珀束丝 时。",
+        "看和 辛格拉的发辫 一起用的效果。", "我的药剂配置还会用 灰烬之瓮。",
+        "这里的 Amber Strands 是不同的。",
+    ]
+    assert {row["term"] for row in report["corrections"]} == {
+        "Amber Strands", "Cinderswallow Urn", "Manifold Ring", "Hinekora's Lock",
+    }
+    assert report["review"][-1]["start_time"] == 70000
+
+
+def test_community_aliases_use_caption_context_and_keep_ambiguous_words_for_review():
+    glossary = select_glossary("poe1", {})
+    rows = _utterances(
+        "I use t s tornado shot.",
+        "Then we add g m p.",
+        "I cast e k to clear the map.",
+        "The PC gets hot during lightning attacks.",
+        "I used my natural instinct to skip the jewel socket.",
+        "Do we cast on crit?",
+        "The Meek affects my passives.",
+    )
+    cues = [Cue(start=5500, end=9500, text="Then we add GMP.")]
+    corrections, review = correct_game_terms(rows, glossary, cues=cues)
+
+    assert rows[0]["text"] == "I use t s tornado shot."
+    assert rows[1]["text"] == "Then we add Greater Multiple Projectiles Support."
+    assert rows[2]["text"] == "I cast e k to clear the map."
+    assert [edit["term"] for edit in corrections] == ["Greater Multiple Projectiles Support"]
+    assert {case["from"] for case in review} == {"hot", "natural instinct", "The Meek"}
+
+
+def test_community_aliases_use_the_task_glossary_and_independent_context():
+    rows = _utterances("This shrine setup uses e k as its projectile skill.",
+                       "I combo t s with a bow in this mapping setup.")
+    untouched = [dict(row) for row in rows]
+    assert correct_game_terms(rows, select_glossary("none", {})) == ([], [])
+    assert rows == untouched
+    edits, review = correct_game_terms(rows, select_glossary("poe1", {}))
+    assert [edit["term"] for edit in edits] == ["Ethereal Knives", "Tornado Shot"]
+    assert not review
+
+
+def test_community_alias_is_idempotent_when_a_full_name_contains_the_alias():
+    glossary = select_glossary("poe1", {})
+    rows = _utterances("Tornado Shot uses Gilded Secondary for extra projectiles.",
+                       "I equipped Ventor's Gamble for ring rarity.")
+    corrected, _ = correct_game_terms(rows, glossary)
+    assert [edit["term"] for edit in corrected] == ["Gilded Secondary Shots"]
+    original = [dict(row) for row in rows]
+    assert correct_game_terms(rows, glossary) == ([], [])
+    assert rows == original

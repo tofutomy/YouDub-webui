@@ -25,6 +25,7 @@ from typing import Any
 import numpy as np
 from pydub import AudioSegment
 
+from ._asr_punctuation import is_numeric_punctuation
 from ._time_utils import to_ms as _to_ms
 from ._lang_map import LANG_TO_MOSS_AUDIO as _LANG_MAP
 
@@ -376,7 +377,13 @@ def _parse_timestamped_text(text: str) -> list[dict[str, Any]] | None:
 
         chunk = text[text_start:text_end].strip()
         if chunk:
-            entries.append({"text": chunk, "start_ms": start_ms})
+            # 模型偶尔给小数的两部分各打一个时间标记。仅合并短距的纯数字加明确单位。
+            if (entries and re.fullmatch(r"\d+\.", entries[-1]["text"])
+                    and 0 <= start_ms - entries[-1]["start_ms"] <= 750
+                    and re.match(r"\d+\s*(?:[kmb]\b|%)", chunk, flags=re.IGNORECASE)):
+                entries[-1]["text"] += chunk
+            else:
+                entries.append({"text": chunk, "start_ms": start_ms})
 
         i = j + 1
 
@@ -445,9 +452,9 @@ def _split_text_to_sentences(text: str) -> list[str]:
         return []
     parts: list[str] = []
     current: list[str] = []
-    for ch in text:
+    for i, ch in enumerate(text):
         current.append(ch)
-        if ch in _SENTENCE_PUNCT:
+        if ch in _SENTENCE_PUNCT and not is_numeric_punctuation(text, i):
             chunk = "".join(current).strip()
             if chunk:
                 parts.append(chunk)

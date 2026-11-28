@@ -45,6 +45,7 @@ def create_task(
     asr_language: str | None = None,
     target_language: str | None = None,
     add_subtitles: bool = True,
+    enhance_dubbing_audio: bool = True,
     asr_model: str | None = None,
     translate_mode: str | None = None,
     validate_translation: bool = False,
@@ -64,10 +65,10 @@ def create_task(
     with connect() as conn:
         conn.execute(
             """
-            INSERT INTO tasks (id, url, status, current_stage, created_at, asr_language, target_language, add_subtitles, asr_model, translate_mode, validate_translation, tts_mode, translate_provider_id, stop_after_translate, filter_fillers, demucs_model, demucs_shifts, storage_workdir, firefox_profile, translation_glossary, translation_terms)
-            VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO tasks (id, url, status, current_stage, created_at, asr_language, target_language, add_subtitles, enhance_dubbing_audio, asr_model, translate_mode, validate_translation, tts_mode, translate_provider_id, stop_after_translate, filter_fillers, demucs_model, demucs_shifts, storage_workdir, firefox_profile, translation_glossary, translation_terms)
+            VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (new_id, url, STAGES[0].name, created_at, asr_language, target_language, int(add_subtitles), asr_model, translate_mode, int(validate_translation), tts_mode, translate_provider_id, int(stop_after_translate), int(filter_fillers), demucs_model, demucs_shifts, storage_workdir, firefox_profile, translation_glossary, translation_terms),
+            (new_id, url, STAGES[0].name, created_at, asr_language, target_language, int(add_subtitles), int(enhance_dubbing_audio), asr_model, translate_mode, int(validate_translation), tts_mode, translate_provider_id, int(stop_after_translate), int(filter_fillers), demucs_model, demucs_shifts, storage_workdir, firefox_profile, translation_glossary, translation_terms),
         )
         conn.executemany(
             """
@@ -246,7 +247,7 @@ def reset_single_stage_for_rerun(task_id: str, stage_name: str) -> None:
 _TASK_WRITABLE_FIELDS = frozenset({
     "url", "title", "status", "current_stage", "session_path", "final_video_path",
     "error_message", "started_at", "completed_at", "asr_language", "target_language",
-    "add_subtitles", "asr_model", "stop_requested", "translate_mode",
+    "add_subtitles", "enhance_dubbing_audio", "asr_model", "stop_requested", "translate_mode",
     "validate_translation", "tts_mode", "translate_provider_id", "translation_glossary", "translation_terms",
     "stop_after_translate", "filter_fillers", "demucs_model", "demucs_shifts",
 })

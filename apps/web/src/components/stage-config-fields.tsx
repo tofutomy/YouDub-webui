@@ -37,6 +37,9 @@ export function AsrModelSelect({ id = "asr-model", value, onChange }: AsrModelSe
           <SelectItem value="qwen3asr:Qwen/Qwen3-ASR-1.7B">{t.home.asrQwen3Asr}</SelectItem>
           <SelectItem value="arkasr:AutoArk-AI/ARK-ASR-3B">{t.home.asrArkAsr}</SelectItem>
           <SelectItem value="mossaudio:MOSS-Audio-4B-Instruct">{t.home.asrMossAudio}</SelectItem>
+          <SelectItem value="parakeet:tdt-0.6b-v3-int8">{t.home.asrParakeet}</SelectItem>
+          <SelectItem value="granite:5.0-470m-turboctc">{t.home.asrGranite470m}</SelectItem>
+          <SelectItem value="granite:5.0-2b">{t.home.asrGranite2b}</SelectItem>
         </SelectContent>
       </Select>
     </div>
@@ -225,6 +228,15 @@ interface TtsModeSelectProps {
 
 export function TtsModeSelect({ id = "tts-mode", value, onChange }: TtsModeSelectProps) {
   const { t } = useI18n()
+  // 根据当前选中的 TTS 模式展示对应说明文案
+  const desc =
+    value === "hifi_clone"
+      ? t.home.ttsModeHifiDesc
+      : value === "qwen3_xvec"
+        ? t.home.ttsModeQwen3XvecDesc
+        : value === "qwen3_icl"
+          ? t.home.ttsModeQwen3IclDesc
+          : t.home.ttsModeControllableDesc
   return (
     <div className="space-y-2">
       <Label htmlFor={id}>{t.home.ttsModeLabel}</Label>
@@ -235,11 +247,11 @@ export function TtsModeSelect({ id = "tts-mode", value, onChange }: TtsModeSelec
         <SelectContent>
           <SelectItem value="controllable_clone">{t.home.ttsModeControllable}</SelectItem>
           <SelectItem value="hifi_clone">{t.home.ttsModeHifi}</SelectItem>
+          <SelectItem value="qwen3_xvec">{t.home.ttsModeQwen3Xvec}</SelectItem>
+          <SelectItem value="qwen3_icl">{t.home.ttsModeQwen3Icl}</SelectItem>
         </SelectContent>
       </Select>
-      <p className="text-xs text-muted-foreground">
-        {value === "hifi_clone" ? t.home.ttsModeHifiDesc : t.home.ttsModeControllableDesc}
-      </p>
+      <p className="text-xs text-muted-foreground">{desc}</p>
     </div>
   )
 }
@@ -263,6 +275,32 @@ export function AddSubtitlesCheckbox({ checked, onChange }: AddSubtitlesCheckbox
       />
       {t.home.addSubtitles}
     </label>
+  )
+}
+
+/* ── Enhance Dubbing Audio Checkbox ── */
+
+interface EnhanceDubbingAudioCheckboxProps {
+  checked: boolean
+  onChange: (checked: boolean) => void
+}
+
+/** 混入背景音前的配音圆润与防炸修复开关（兜底渲染器，Schema 未加载时使用）。 */
+export function EnhanceDubbingAudioCheckbox({ checked, onChange }: EnhanceDubbingAudioCheckboxProps) {
+  const { t } = useI18n()
+  return (
+    <div className="space-y-1">
+      <label className="flex cursor-pointer items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          className="size-4 rounded border-gray-300"
+          checked={checked}
+          onChange={(e) => onChange(e.target.checked)}
+        />
+        {t.home.enhanceDubbingAudio}
+      </label>
+      <p className="text-xs text-muted-foreground">{t.home.enhanceDubbingAudioHelp}</p>
+    </div>
   )
 }
 

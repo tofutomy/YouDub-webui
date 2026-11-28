@@ -140,6 +140,13 @@ def _written_acronym(alias: str):
     return re.compile(r"(?<![A-Za-z0-9])" + letters + r"s?(?![A-Za-z0-9])")
 
 
+def _has_neighboring_full_name(words: tuple[str, ...], start: int, end: int, canon: tuple[str, ...]) -> bool:
+    # 简称已包含在全名中，或紧邻全名时，展开会产生重复词。
+    left = max(0, start - len(canon))
+    right = min(len(words), end + len(canon))
+    return _contains(words[left:right], canon)
+
+
 def _community_matches(glossary: Glossary, words: tuple[str, ...], caption: str):
     """只用同句语境或同时间字幕支持的叫法来自动展开简称。"""
     for alias, rule in glossary.community_aliases.items():
@@ -156,10 +163,7 @@ def _community_matches(glossary: Glossary, words: tuple[str, ...], caption: str)
                 end = start + len(phrase)
                 if words[start:end] != phrase:
                     continue
-                # 简称已是全名的一部分，或紧邻全名时，展开只会重复。
-                canonical_start = max(0, start - len(canon))
-                canonical_end = min(len(words), end + len(canon))
-                if _contains(words[canonical_start:canonical_end], canon):
+                if _has_neighboring_full_name(words, start, end, canon):
                     continue
                 left = _context_matches(words[:start], rule["context"])
                 right = _context_matches(words[end:], rule["context"])
@@ -204,6 +208,7 @@ def _candidates(text: str, nearby: str, caption: str, source_names: list[tuple[s
         term = glossary.term(name)
         if term is None:
             continue
+        canon = _words(term[0])
         groups = rule["context"]
         evidence = _context_matches(words, groups)
         caption_agrees = _contains(caption_words, _words(name))
@@ -213,6 +218,8 @@ def _candidates(text: str, nearby: str, caption: str, source_names: list[tuple[s
             phrase = _words(variant)
             for index in range(len(words) - len(phrase) + 1):
                 if words[index:index + len(phrase)] != phrase:
+                    continue
+                if _has_neighboring_full_name(words, index, index + len(phrase), canon):
                     continue
                 if confirmed or nearby_evidence or len(phrase) > 1:
                     reason = "同时间字幕" if caption_agrees else " / ".join(filter(None, evidence) if confirmed else nearby_evidence)
@@ -318,9 +325,17 @@ def apply_game_term_corrections(path: Path, session: Path, glossary_id: str | No
         rows, glossary, cues=cues, source_text=meta.get("description") or "", title=meta.get("title") or "",
         resolve=resolve,
     )
-    if corrections or review:
+    if corrections or review or "game_term_corrections" in data:
+        # 分句缓存已经包含已校正名称时，新一轮匹配无法重建旧拼法记录。
+        recorded = data.get("game_term_corrections", [])
+        names = confirmed_terms({"game_term_corrections": recorded}, [row["text"] for row in rows], glossary)
+        retained = [
+            record for record in recorded
+            if any(pair[0] == record["term"] for pair in names.get(record.get("utterance"), ()))
+            and rows[record["utterance"]]["start_time"] == record["start_time"]
+        ]
         data["result"]["text"] = " ".join(row["text"] for row in rows)
-        data["game_term_corrections"] = corrections
+        data["game_term_corrections"] = retained + corrections
         data["game_term_review"] = review
         _save(path, json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"))
     return len(corrections), len(review)
@@ -423,6 +438,28 @@ def _recent_possessive_name(short: str, caption: str, previous: dict[tuple[str, 
     return matches[0] if len(matches) == 1 else None
 
 
+def _restore_confirmed_variant(translated: str, pair: tuple[str, str], glossary: Glossary,
+                               source_pairs: set[tuple[str, str]]):
+    name, chinese = pair
+    for variant in sorted(glossary.translation_variants.get(name, ()), key=len, reverse=True):
+        if variant == chinese:
+            continue
+        pattern = r"(?<![A-Za-z0-9])" + re.escape(variant) + r"(?![A-Za-z0-9])"
+        matches = list(re.finditer(pattern, translated, flags=re.I))
+        if len(matches) != 1:
+            continue
+        # 译文只留下通用名时，确保同句没有另一条带相同词尾或未加修饰的独立术语。
+        if chinese.endswith(variant) and (
+            any(other != pair and other[1].endswith(variant) for other in source_pairs)
+            or any(label != chinese and len(label) > len(variant) and label.endswith(variant) and label in translated
+                   for _, label in glossary.canonical_names.values())
+        ):
+            continue
+        match = matches[0]
+        return translated[:match.start()] + chinese + translated[match.end():], match.group()
+    return translated, None
+
+
 def _partial_english_name(text: str, left: int, right: int) -> bool:
     if " " in text[left:right]:
         return False
@@ -483,6 +520,10 @@ def reconcile_game_term_translations(utterances: list[dict], texts: list[str], t
         heard_words = _words(source)
         source_spans = list(_term_spans(source, glossary, spellings))
         source_pairs = {pair for _, _, _, _, pair in source_spans} | set(confirmed.get(index, ()))
+        # 译文已有正确中文时，仍用同时间字幕与转录核实先前的所有格全名。
+        for _, _, _, _, pair in _term_spans(caption, glossary, spellings):
+            if "'s " in pair[0] and pair[1] in original and _supports_term(source, pair[0]):
+                source_pairs.add(pair)
         expected = dict.fromkeys(confirmed.get(index, ()))
         for start, end, _, _, pair in source_spans:
             if end - start > 1:
@@ -508,7 +549,11 @@ def reconcile_game_term_translations(utterances: list[dict], texts: list[str], t
                       and len(tail) >= 6 and len(suffixes.get(tail, ())) == 1 and tail in heard_words)
             direct = corroborated and (pair in source_pairs or _supports_term(source, name)
                                        or _supports_caption_prefix(source, caption, name))
-            if direct or (corroborated and recent):
+            first = _words(name)[0]
+            recent_owner = first.endswith("'s") and pair == _recent_possessive_name(
+                first[:-2], caption, last_seen, row["start_time"],
+            )
+            if direct or (corroborated and (recent or recent_owner)):
                 english = original[left:right]
                 translated = translated[:left] + chinese + translated[right:]
                 corrections.append({**stamp, "term": name, "from": english, "to": chinese})
@@ -525,6 +570,10 @@ def reconcile_game_term_translations(utterances: list[dict], texts: list[str], t
                 corrections.append({**stamp, "term": name, "from": partial, "to": chinese})
                 continue
             if (name, chinese) in confirmed.get(index, ()):
+                translated, variant = _restore_confirmed_variant(translated, (name, chinese), glossary, source_pairs)
+                if variant:
+                    corrections.append({**stamp, "term": name, "from": variant, "to": chinese})
+                    continue
                 phrase = re.escape(name).replace("'", "['’]")
                 translated, count = re.subn(r"(?<![a-z0-9])" + phrase + r"(?![a-z0-9])",
                                             lambda _: chinese, translated, flags=re.I)

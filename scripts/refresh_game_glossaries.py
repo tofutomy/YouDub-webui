@@ -288,7 +288,7 @@ def save_pack(path: Path, payload: dict):
         previous = json.loads(path.read_text(encoding="utf-8"))
         # 保留人工核对的译名、别名和来源，只刷新资料站数据。
         for field in ("name", "aliases", "fallback_terms", "overrides", "curated_sources", "curated_locale",
-                      "speech_corrections", "community_aliases"):
+                      "speech_corrections", "community_aliases", "translation_variants"):
             if field in previous:
                 payload[field] = previous[field]
     path.parent.mkdir(parents=True, exist_ok=True)

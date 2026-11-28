@@ -181,6 +181,7 @@ def _game_index(path: Path, _stamp: tuple[int, int]):
     return (
         _WordIndex(names_with_aliases), _WordIndex(effects, effect=True), aliases, named,
         pack.get("speech_corrections", {}), pack.get("community_aliases", {}),
+        pack.get("translation_variants", {}),
     )
 
 
@@ -196,13 +197,15 @@ class Glossary:
         self.canonical_names = {}
         self.speech_corrections = {}
         self.community_aliases = {}
+        self.translation_variants = {}
         self.revision = None
         if selected in _OPTIONS:
             path = GLOSSARY_DIR / f"{selected}.json"
             stamp = _file_stamp(path)
             if stamp:
                 (self.names, self.effects, self.aliases,
-                 self.canonical_names, self.speech_corrections, self.community_aliases) = _game_index(path, stamp)
+                 self.canonical_names, self.speech_corrections, self.community_aliases,
+                 self.translation_variants) = _game_index(path, stamp)
                 self.revision = (selected, stamp)
 
     @property

@@ -13302,6 +13302,14 @@
         "emperor's embrace"
       ]
     },
+    "Foulborn": {
+      "context": [["prefix", "suffix", "currency", "influence"]],
+      "variants": ["foul born"]
+    },
+    "Foulborn Exalted Orb": {
+      "context": [["exalt", "exalted"]],
+      "variants": ["falborn exalt", "felborn exalt", "fellborn exalt", "foulborn exalt", "foul born exalt"]
+    },
     "Manyshot": {
       "context": [
         [
@@ -13328,6 +13336,10 @@
     "Runegraft of Treachery": {
       "context": [["run treachery", "take treachery"], ["graft", "runegraft"]],
       "variants": ["treachery"]
+    },
+    "The Light of Meaning": {
+      "context": [["jewel", "jewels", "passive", "passives"]],
+      "variants": ["light a meaning", "light of meaning"]
     },
     "Ungil's Harmony": {
       "context": [
@@ -17376,6 +17388,11 @@
     "Zerphi's Heart": "泽佛伊之心",
     "Zerphi's Last Breath": "泽佛伊的终息",
     "Zodiac Leather": "星辰皮甲"
+  },
+  "translation_variants": {
+    "Foulborn": ["Falborn", "Felborn", "Fellborn"],
+    "Foulborn Exalted Orb": ["Falborn 崇高石", "Felborn 崇高石", "Fellborn 崇高石", "崇高石"],
+    "The Light of Meaning": ["意义之光"]
   },
   "updated_utc": "2026-11-28T03:30:23+00:00"
 }

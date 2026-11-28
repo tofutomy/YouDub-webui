@@ -23,7 +23,14 @@ MAX_TEMPO = 3.0
 TAIL_GUARD_MS = 100
 TEMPO_PAD_MS = 45
 TEMPO_MARGIN_MS = 20
-ALIGNMENT_VERSION = 4
+# 紧邻句自然衔接参数：仅作用于原音频无明显停顿的相邻句对，避免机械断句产生突兀空拍。
+CONTIGUOUS_SOURCE_GAP_MS = 200
+CONTIGUOUS_VOCAL_PAUSE_MS = 250
+CONTIGUOUS_LEAD_MS = 600
+BRIDGE_GAP_MS = 30
+MIN_STRETCH_TEMPO = 0.88
+MIN_STRETCH_GAIN_MS = 40
+ALIGNMENT_VERSION = 5
 
 
 def split_audio_by_translation(vocals_file: Path, translation_file: Path, session: Path) -> Path:
@@ -151,13 +158,147 @@ def _fit_clip(
     return None
 
 
+def _vocal_boundary_pause_ms(vocals: sf.SoundFile, prev_item: dict, next_item: dict) -> int | None:
+    """测量原片人声在相邻两句边界处的连续静音时长（毫秒）；无法判定时返回 None。"""
+    sr = vocals.samplerate
+    if sr <= 0 or vocals.frames <= 0:
+        return None
+
+    prev_start = max(0, int(prev_item["start_time"]))
+    prev_end = max(prev_start, int(prev_item["end_time"]))
+    next_start = max(prev_end, int(next_item["start_time"]))
+    next_end = max(next_start, int(next_item["end_time"]))
+    mid_ms = (prev_end + next_start) // 2
+
+    # 在边界前后各取 700ms，用于估算局部正常说话响度并覆盖 asr_fixed 边界扩充区间。
+    win_start_ms = max(0, mid_ms - 700)
+    win_end_ms = min(math.ceil(vocals.frames * 1000 / sr), mid_ms + 700)
+    start_frame = max(0, min(vocals.frames, round(win_start_ms * sr / 1000)))
+    end_frame = max(start_frame, min(vocals.frames, round(win_end_ms * sr / 1000)))
+    if end_frame - start_frame < max(1, round(sr * 0.04)):
+        return None
+
+    vocals.seek(start_frame)
+    segment = vocals.read(end_frame - start_frame, dtype="float32", always_2d=True)
+    if not len(segment):
+        return None
+    mono = segment.mean(axis=1)
+
+    step = max(1, round(sr * 0.01))
+    count = len(mono) // step
+    if count < 4:
+        return None
+    blocks = mono[:count * step].reshape(count, step)
+    rms = np.sqrt(np.mean(blocks * blocks, axis=1))
+    ref_rms = float(np.percentile(rms, 80))
+    if ref_rms < 0.003:
+        # 整段几乎无有效人声信号，回退到时间戳判定。
+        return None
+
+    threshold = max(0.003, ref_rms * 0.10)
+    silent = rms < threshold
+
+    # 仅统计与边界核心区重叠的最长静音段，并向句内收进 20ms 避免串入前句之前或后句之后的停顿。
+    zone_start_ms = min(prev_end, max(prev_start + 20, prev_end - 150))
+    zone_end_ms = max(next_start, min(next_end - 20, next_start + 150))
+    zone_lo = max(0, min(count - 1, round((zone_start_ms - win_start_ms) / 10)))
+    zone_hi = max(zone_lo, min(count - 1, round((zone_end_ms - win_start_ms) / 10)))
+
+    longest = 0
+    idx = 0
+    while idx < count:
+        if not silent[idx]:
+            idx += 1
+            continue
+        run_start = idx
+        while idx < count and silent[idx]:
+            idx += 1
+        run_end = idx - 1
+        if run_end >= zone_lo and run_start <= zone_hi:
+            longest = max(longest, (run_end - run_start + 1) * 10)
+    return longest
+
+
+def _detect_contiguous_boundaries(
+    translation: list[dict], vocals_file: Path | None,
+) -> list[bool]:
+    """判定每条译文与其下一句在原音频中是否连续无停顿。"""
+    count = len(translation)
+    if count <= 1:
+        return [False] * count
+
+    flags = [False] * count
+    candidates = [
+        index for index in range(count - 1)
+        if translation[index + 1]["start_time"] - translation[index]["end_time"] <= CONTIGUOUS_SOURCE_GAP_MS
+    ]
+    if not candidates:
+        return flags
+
+    if vocals_file is None or not vocals_file.is_file():
+        for index in candidates:
+            flags[index] = True
+        return flags
+
+    try:
+        with sf.SoundFile(vocals_file, "r") as vocals:
+            for index in candidates:
+                pause_ms = _vocal_boundary_pause_ms(vocals, translation[index], translation[index + 1])
+                flags[index] = True if pause_ms is None else pause_ms <= CONTIGUOUS_VOCAL_PAUSE_MS
+    except (RuntimeError, OSError, ValueError):
+        # 原片人声文件异常时降级为按时间戳间隔判定，不影响主流程。
+        for index in candidates:
+            flags[index] = True
+    return flags
+
+
+def _stretch_clip(
+    clip: np.ndarray, source_rate: int, sample_rate: int, target_frames: int, max_frames: int,
+) -> tuple[np.ndarray, float] | None:
+    """轻度放慢语音以缩减紧邻句之间的突兀静音；增益过小或超出硬边界时返回 None。"""
+    natural = math.ceil(len(clip) * sample_rate / source_rate)
+    capped_target = min(target_frames, max_frames)
+    if capped_target <= natural:
+        return None
+
+    tempo = max(MIN_STRETCH_TEMPO, natural / capped_target)
+    if tempo >= 1.0:
+        return None
+    expected_frames = math.ceil(natural / tempo)
+    min_gain = round(MIN_STRETCH_GAIN_MS * sample_rate / 1000)
+    if expected_frames - natural < min_gain:
+        return None
+
+    data = clip.astype("<f4", copy=False).tobytes()
+    safety = round(0.01 * sample_rate)
+    for _ in range(2):
+        result = subprocess.run(
+            [ffmpeg_binary(), "-nostdin", "-v", "error", "-f", "f32le", "-ar", str(source_rate), "-ac", "1",
+             "-i", "pipe:0", "-af", f"atempo={tempo:.8f}", "-ar", str(sample_rate), "-f", "f32le", "pipe:1"],
+            input=data, capture_output=True, check=True,
+        )
+        audio = np.frombuffer(result.stdout, dtype="<f4")
+        if natural < len(audio) <= max_frames:
+            return audio, tempo
+        if len(audio) <= natural:
+            return None
+        # WSOLA 实际产出略超硬上限时回调一点速度再试一次。
+        adjusted = min(1.0, tempo * (len(audio) / max(1, max_frames - safety)))
+        if adjusted >= 0.99 or adjusted <= tempo:
+            return None
+        tempo = adjusted
+    return None
+
+
 def merge_tts_audio(
     translation_file: Path, tts_dir: Path, session: Path, *, video_file: Path | None = None,
+    vocals_file: Path | None = None,
     progress_callback: Callable[[int, str], None] | None = None,
 ) -> tuple[Path, Path]:
     dubbing_file = session / "tmp" / "audio_dubbing.wav"
     timings_file = session / "metadata" / "timings.json"
     source_video = video_file if video_file is not None else session / "media" / "video_source.mp4"
+    source_vocals = vocals_file if vocals_file is not None else session / "media" / "audio_vocals.wav"
     dubbing_file.parent.mkdir(parents=True, exist_ok=True)
     timings_file.parent.mkdir(parents=True, exist_ok=True)
 
@@ -183,6 +324,9 @@ def merge_tts_audio(
     video_frames = math.floor(duration * sample_rate)
     guard = min(round(TAIL_GUARD_MS * sample_rate / 1000), video_frames // 10)
     windows = _plan_alignment(translation, lengths, sample_rate, video_frames - guard)
+    contiguous_next = _detect_contiguous_boundaries(translation, source_vocals)
+    bridge_gap = round(BRIDGE_GAP_MS * sample_rate / 1000)
+    contiguous_lead = round(CONTIGUOUS_LEAD_MS * sample_rate / 1000)
     anomalies = []
 
     with TemporaryDirectory(prefix="dubbing-", dir=dubbing_file.parent) as staging:
@@ -190,14 +334,19 @@ def merge_tts_audio(
         scratch_timing = Path(staging) / timings_file.name
         with sf.SoundFile(scratch_dub, "w", sample_rate, 1) as output:
             cursor = 0
+            prev_placed = False
             for index, (item, file, span, raw_frames, window) in enumerate(
                 zip(translation, tts_files, spans, lengths, windows, strict=True)
             ):
                 source_start, latest_start, latest_end = window
                 start = max(cursor, min(source_start, latest_start))
+                if prev_placed and contiguous_next[index - 1] and start > cursor + bridge_gap:
+                    # 上一句与本句在原音频连续无停顿：允许本句适度前移吸合剩余空拍。
+                    earliest_join = max(cursor + bridge_gap, source_start - contiguous_lead)
+                    start = min(start, earliest_join)
                 source_end = math.floor(item["end_time"] * sample_rate / 1000)
-                # 前一句占用的时间优先用正常语速范围内的余量补回来。
-                source_span = max(0, source_end - max(source_start, start))
+                # 前一句占用的时间优先用正常语速范围内的余量补回来；前移吸合后允许使用完整窗口。
+                source_span = max(0, source_end - start)
                 preferred = min(raw_frames, max(source_span, _clip_budget(raw_frames, sample_rate, PREFERRED_TEMPO)))
                 budget = min(preferred, latest_end - start)
                 fitted = None
@@ -205,7 +354,15 @@ def merge_tts_audio(
                     offset, size, source_rate = span
                     clip, _ = sf.read(file, start=offset, frames=size, dtype="float32", always_2d=True)
                     mono = clip.mean(axis=1)
-                    fitted = _fit_clip(mono, source_rate, sample_rate, budget)
+                    if contiguous_next[index] and raw_frames <= budget:
+                        # 与下一句在原音频连续且本句有富余时间槽：先轻微拉长以缩小句间空隙。
+                        next_source_start = windows[index + 1][0]
+                        stretch_ceiling = min(latest_end, next_source_start) - start
+                        stretch_target = min(latest_end, max(start, next_source_start - bridge_gap)) - start
+                        if stretch_target > raw_frames and stretch_ceiling > raw_frames:
+                            fitted = _stretch_clip(mono, source_rate, sample_rate, stretch_target, stretch_ceiling)
+                    if fitted is None:
+                        fitted = _fit_clip(mono, source_rate, sample_rate, budget)
                     if fitted is None and budget < latest_end - start:
                         # 变速滤镜的实际长度会波动。优先使用窗口余量，保留后续句的预留。
                         fitted = _fit_clip(mono, source_rate, sample_rate, latest_end - start)
@@ -213,6 +370,7 @@ def merge_tts_audio(
                 if fitted is None:
                     anomalies.append({**position, "action": "skipped"})
                     item["dubbing_skipped"] = True
+                    prev_placed = False
                     if progress_callback:
                         progress_callback(round(100 * (index + 1) / len(translation)), f"第 {index + 1} 句无法对齐，已跳过")
                     continue
@@ -227,6 +385,7 @@ def merge_tts_audio(
                     gap -= min(gap, len(silence))
                 output.write(audio)
                 cursor = start + len(audio)
+                prev_placed = True
                 item["actual_start_time"] = round(start * 1000 / sample_rate)
                 item["actual_end_time"] = round(cursor * 1000 / sample_rate)
                 if progress_callback:

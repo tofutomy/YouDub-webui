@@ -195,3 +195,124 @@ def test_following_line_recovers_a_small_delay_at_preferred_tempo(monkeypatch, t
     assert aligned[1]["actual_start_time"] > rows[1]["start_time"]
     assert aligned[1]["actual_end_time"] <= rows[1]["end_time"]
     assert aligned[2]["actual_start_time"] == rows[2]["start_time"]
+
+
+def _tone(duration_ms: int, rate: int = 8000, freq: float = 320.0) -> np.ndarray:
+    """生成稳定正弦语音测试波形，确保 ffmpeg atempo 输出长度贴合预期。"""
+    t = np.arange(round(duration_ms * rate / 1000), dtype=np.float32) / rate
+    return (0.25 * np.sin(2 * np.pi * freq * t)).astype(np.float32)
+
+
+def test_contiguous_short_sentence_stretches_gently_and_pulls_next_line(monkeypatch, tmp_path):
+    """原音频无停顿的紧邻句：前句轻微拉长 + 后句适度前移，消除突兀空拍。"""
+    tts = tmp_path / "tts"
+    tts.mkdir()
+    source = tmp_path / "source.mp4"
+    source.touch()
+    rate = 8000
+    sf.write(tts / "0001.wav", _tone(1800, rate), rate)
+    sf.write(tts / "0002.wav", _tone(1800, rate), rate)
+    draft = tmp_path / "translation.zh.json"
+    rows = [
+        {"start_time": 0, "end_time": 2500, "dst": "前半句"},
+        {"start_time": 2500, "end_time": 4500, "dst": "后半句"},
+    ]
+    draft.write_text(json.dumps({"translation": rows}), encoding="utf-8")
+    monkeypatch.setattr(audio, "probe_video_duration", lambda _: 5.0)
+
+    _, timings = audio.merge_tts_audio(draft, tts, tmp_path, video_file=source)
+    timeline = json.loads(timings.read_text(encoding="utf-8"))
+    first, second = timeline["translation"]
+
+    assert timeline["anomalies"] == []
+    assert audio.MIN_STRETCH_TEMPO <= first["tempo"] < 1.0
+    assert first["actual_end_time"] > 1950
+    assert second["actual_start_time"] < 2500
+    assert 2500 - second["actual_start_time"] <= audio.CONTIGUOUS_LEAD_MS
+    # 句间空隙应被压缩到自然换气范围，而非原本约 700ms 的生硬静音。
+    assert 0 <= second["actual_start_time"] - first["actual_end_time"] <= audio.BRIDGE_GAP_MS + 15
+
+
+def test_contiguous_small_gap_resolved_by_stretch_alone_without_shifting_next(monkeypatch, tmp_path):
+    """较小的句间空隙仅靠前句微幅拉长即可闭合，后句保持在原起点。"""
+    tts = tmp_path / "tts"
+    tts.mkdir()
+    source = tmp_path / "source.mp4"
+    source.touch()
+    rate = 8000
+    sf.write(tts / "0001.wav", _tone(2000, rate), rate)
+    sf.write(tts / "0002.wav", _tone(1600, rate), rate)
+    draft = tmp_path / "translation.zh.json"
+    rows = [
+        {"start_time": 0, "end_time": 2200, "dst": "第一句"},
+        {"start_time": 2200, "end_time": 4000, "dst": "第二句"},
+    ]
+    draft.write_text(json.dumps({"translation": rows}), encoding="utf-8")
+    monkeypatch.setattr(audio, "probe_video_duration", lambda _: 4.5)
+
+    _, timings = audio.merge_tts_audio(draft, tts, tmp_path, video_file=source)
+    first, second = json.loads(timings.read_text(encoding="utf-8"))["translation"]
+
+    assert audio.MIN_STRETCH_TEMPO < first["tempo"] < 1.0
+    assert abs(second["actual_start_time"] - 2200) <= 50
+    assert 0 <= second["actual_start_time"] - first["actual_end_time"] <= audio.BRIDGE_GAP_MS + 20
+
+
+def test_vocals_real_pause_prevents_bridging_even_when_padded_timestamps_are_close(monkeypatch, tmp_path):
+    """原片人声在边界存在真实停顿时，即使 asr_fixed 扩充后时间戳很近也不应拉长或前移。"""
+    tts = tmp_path / "tts"
+    media = tmp_path / "media"
+    tts.mkdir()
+    media.mkdir()
+    source = media / "video_source.mp4"
+    source.touch()
+    rate = 8000
+    # 0~1000ms 有声，1000~1500ms 真实停顿（500ms 静音），1500~3000ms 有声。
+    vocals = np.concatenate([_tone(1000, rate), np.zeros(4000, dtype=np.float32), _tone(1500, rate)])
+    sf.write(media / "audio_vocals.wav", vocals, rate)
+    sf.write(tts / "0001.wav", _tone(900, rate), rate)
+    sf.write(tts / "0002.wav", _tone(1200, rate), rate)
+    draft = tmp_path / "translation.zh.json"
+    rows = [
+        {"start_time": 0, "end_time": 1300, "dst": "前一句"},
+        {"start_time": 1400, "end_time": 3000, "dst": "停顿后的下一句"},
+    ]
+    draft.write_text(json.dumps({"translation": rows}), encoding="utf-8")
+    monkeypatch.setattr(audio, "probe_video_duration", lambda _: 3.5)
+
+    _, timings = audio.merge_tts_audio(draft, tts, tmp_path, video_file=source)
+    first, second = json.loads(timings.read_text(encoding="utf-8"))["translation"]
+
+    assert first["tempo"] == 1.0
+    assert second["actual_start_time"] == 1400
+
+
+def test_vocals_continuous_speech_enables_bridging_and_avoids_compressing_next_line(monkeypatch, tmp_path):
+    """原片人声连续无停顿时：前句拉长、后句前移，且后句能利用借来的空间保持原速。"""
+    tts = tmp_path / "tts"
+    media = tmp_path / "media"
+    tts.mkdir()
+    media.mkdir()
+    source = media / "video_source.mp4"
+    source.touch()
+    rate = 8000
+    # 全程连续人声无静音，模拟机械断句切在语流中间。
+    sf.write(media / "audio_vocals.wav", _tone(6200, rate), rate)
+    sf.write(tts / "0001.wav", _tone(2100, rate), rate)
+    sf.write(tts / "0002.wav", _tone(3300, rate), rate)
+    draft = tmp_path / "translation.zh.json"
+    rows = [
+        {"start_time": 0, "end_time": 3000, "dst": "前半句偏短"},
+        {"start_time": 3000, "end_time": 6000, "dst": "后半句略长于原分配槽位"},
+    ]
+    draft.write_text(json.dumps({"translation": rows}), encoding="utf-8")
+    monkeypatch.setattr(audio, "probe_video_duration", lambda _: 6.5)
+
+    _, timings = audio.merge_tts_audio(draft, tts, tmp_path, video_file=source)
+    first, second = json.loads(timings.read_text(encoding="utf-8"))["translation"]
+
+    assert audio.MIN_STRETCH_TEMPO <= first["tempo"] < 1.0
+    assert second["actual_start_time"] < 3000
+    assert 0 <= second["actual_start_time"] - first["actual_end_time"] <= audio.BRIDGE_GAP_MS + 15
+    # 后句前移后获得足够空间，不再被不必要地加速压缩。
+    assert second["tempo"] == 1.0

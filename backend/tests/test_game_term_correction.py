@@ -42,6 +42,8 @@ def test_voltaxic_terms_reach_the_chinese_translation(tmp_path):
     assert [record["term"] for record in fixed["game_term_corrections"]] == [
         "Augyre", "Voltaxic Rift", "Manyshot", "Enmity's Embrace",
     ]
+    assert apply_game_term_corrections(path, tmp_path, "poe1", "") == (0, 0)
+    assert json.loads(path.read_text(encoding="utf-8"))["game_term_corrections"] == fixed["game_term_corrections"]
     for fixed_row, original in zip(fixed["result"]["utterances"], rows):
         assert {key: value for key, value in fixed_row.items() if key != "text"} == {
             key: value for key, value in original.items() if key != "text"
@@ -235,3 +237,45 @@ def test_community_alias_is_idempotent_when_a_full_name_contains_the_alias():
     original = [dict(row) for row in rows]
     assert correct_game_terms(rows, glossary) == ([], [])
     assert rows == original
+
+
+def test_retranslation_preserves_confirmed_modifiers_and_chinese_names():
+    glossary = select_glossary("poe1", {})
+    rows = _utterances(
+        "I used falborn exalt to finish crafting.",
+        "I use falborn exalt and an Exalted Orb for different items.",
+        "I equip light a meaning with the two jewels.",
+        "foul born but i would probably reforge influence.",
+        "I use hina kora's locks for the craft.",
+        "Then check what he and a cora looks like with the orb.",
+    )
+    original = [
+        "我用了崇高石补最后一个词缀。",
+        "我用崇高石分别处理两件装备。",
+        "我用了意义之光和两颗珠宝。",
+        "Fellborn，不过我会重铸影响。",
+        "我用辛格拉的发辫制作。",
+        "然后看 Hinekora's Lock 和石头一起用的效果。",
+    ]
+    from backend.app.adapters.game_term_correction import confirmed_spellings, confirmed_terms
+
+    edits, _ = correct_game_terms(rows, glossary)
+    data = {"game_term_corrections": edits}
+    texts = [row["text"] for row in rows]
+    names = confirmed_terms(data, texts, glossary)
+    result = reconcile_game_term_translations(
+        rows, texts, original, glossary, names, observed=confirmed_spellings(data, names), cues=[
+            Cue(start=20010, end=24990, text="I use Hinekora's Locks for the craft."),
+            Cue(start=25010, end=29500, text="Then check what Hinekora's looks like with the orb."),
+        ],
+    )
+    assert original == [
+        "我用了秽生崇高石补最后一个词缀。",
+        "我用崇高石分别处理两件装备。",
+        "我用了意义的光辉和两颗珠宝。",
+        "秽生，不过我会重铸影响。",
+        "我用辛格拉的发辫制作。",
+        "然后看 辛格拉的发辫 和石头一起用的效果。",
+    ]
+    assert any(item["utterance"] == 1 and item["term"] == "Foulborn Exalted Orb" for item in result["review"])
+    assert correct_game_terms(rows, glossary) == ([], [])

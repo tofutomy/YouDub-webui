@@ -1,5 +1,92 @@
 {
+  "community_aliases": {
+    "FE": {
+      "context": [
+        [
+          "currency",
+          "flame fuel",
+          "profit",
+          "price",
+          "craft",
+          "crafting",
+          "farming",
+          "drop",
+          "trade",
+          "exchange"
+        ]
+      ],
+      "term": "Flame Elementium",
+      "variants": [
+        "f e"
+      ]
+    },
+    "FS": {
+      "context": [
+        [
+          "currency",
+          "flame fuel",
+          "craft",
+          "crafting",
+          "farm",
+          "exchange",
+          "drop"
+        ]
+      ],
+      "term": "Flame Sand",
+      "variants": [
+        "f s"
+      ]
+    },
+    "Gemma 1": {
+      "context": [
+        [
+          "trait",
+          "ignites",
+          "ignite",
+          "stacked fusion",
+          "frostfire",
+          "ice fire"
+        ]
+      ],
+      "term": "Ice-Fire Fusion",
+      "variants": [
+        "gemma one",
+        "first gemma"
+      ]
+    },
+    "TM": {
+      "context": [
+        [
+          "netherrealm",
+          "map",
+          "maps",
+          "tier",
+          "atlas",
+          "traveler",
+          "traveller"
+        ]
+      ],
+      "term": "Timemark",
+      "variants": [
+        "t m"
+      ]
+    }
+  },
+  "curated_sources": [
+    "https://www.reddit.com/r/TorchlightInfinite/comments/1snlnlr/possible_new_player_any_guides_on_general/",
+    "https://www.reddit.com/r/TorchlightInfinite/comments/19dmhld",
+    "https://tlidb.com/cn/Flame_Elementium",
+    "https://tlidb.com/cn/Ice-Fire_Fusion",
+    "https://tlidb.com/cn/Timemark",
+    "https://torchlight.xd.cn/data"
+  ],
   "effects": {},
+  "fallback_terms": {
+    "Flame Elementium": "初火源质",
+    "Flame Sand": "初火灵砂",
+    "Ice-Fire Fusion": "冰火融合",
+    "Timemark": "时刻"
+  },
   "locale": "zh-CN",
   "schema_version": 1,
   "sources": [

@@ -7,12 +7,135 @@
     "Timelines": "Timeline",
     "Woven Echoes": "Woven Echo"
   },
+  "community_aliases": {
+    "CoF": {
+      "context": [
+        [
+          "prophecy",
+          "prophecies",
+          "faction",
+          "favor",
+          "rank",
+          "observatory"
+        ]
+      ],
+      "term": "Circle of Fortune",
+      "variants": [
+        "c o f"
+      ]
+    },
+    "HH": {
+      "context": [
+        [
+          "paladin",
+          "healing",
+          "smite",
+          "ward"
+        ]
+      ],
+      "term": "Healing Hands",
+      "variants": [
+        "h h"
+      ]
+    },
+    "LP": {
+      "context": [
+        [
+          "unique",
+          "exalted",
+          "legendary",
+          "slam",
+          "cache",
+          "affix"
+        ]
+      ],
+      "term": "Legendary Potential",
+      "variants": [
+        "l p"
+      ]
+    },
+    "MG": {
+      "context": [
+        [
+          "trade",
+          "faction",
+          "favor",
+          "bazaar",
+          "rank",
+          "market"
+        ]
+      ],
+      "term": "Merchant's Guild",
+      "variants": [
+        "m g",
+        "merchants guild"
+      ]
+    },
+    "Red Ring": {
+      "context": [
+        [
+          "ring slot",
+          "atlaria",
+          "damage reduction",
+          "attributes"
+        ]
+      ],
+      "term": "Red Ring of Atlaria",
+      "variants": []
+    },
+    "Twisted Heart": {
+      "context": [
+        [
+          "relic",
+          "ward",
+          "uhkeiros",
+          "spell cast"
+        ]
+      ],
+      "term": "Twisted Heart of Uhkeiros",
+      "variants": []
+    },
+    "VK": {
+      "context": [
+        [
+          "sentinel",
+          "void damage",
+          "erasing strike",
+          "void cleave"
+        ]
+      ],
+      "term": "Void Knight",
+      "variants": [
+        "v k"
+      ]
+    },
+    "WW": {
+      "context": [
+        [
+          "weaver",
+          "affix",
+          "unique",
+          "legendary",
+          "loot filter",
+          "potential"
+        ]
+      ],
+      "term": "Weaver's Will",
+      "variants": [
+        "w w"
+      ]
+    }
+  },
   "curated_locale": "官方简体中文",
   "curated_sources": [
     "https://steamcommunity.com/app/899770/announcements/?l=schinese",
     "https://steamcommunity.com/app/899770/announcements/?l=english",
     "https://lastepoch.com/1-5/patchnotes",
-    "https://steamcommunity.com/games/899770/announcements/detail/4179984470699618206"
+    "https://steamcommunity.com/games/899770/announcements/detail/4179984470699618206",
+    "https://forum.lastepoch.com/t/last-epoch-patch-1-2-3-notes/77541",
+    "https://forum.lastepoch.com/t/cof-vs-mg/68497?page=2",
+    "https://steamcommunity.com/app/899770/allnews/?l=schinese",
+    "https://support.lastepoch.com/hc/en-us/articles/46361980967323-Weaver-s-Will"
   ],
   "effects": {
     "% Of Current Health Consumed Per Ignite Without Ward": "每次点燃消耗当前生命值的百分比, 无护盾。",
@@ -6344,6 +6467,7 @@
     "Idol": "神像",
     "Lagon": "拉贡",
     "Last Epoch": "最后纪元",
+    "Legendary Potential": "传奇潜能",
     "Loot Filter": "战利品过滤器",
     "Merchant's Guild": "商人公会",
     "Monolith of Fate": "命运巨石",
@@ -6352,7 +6476,8 @@
     "Reliquary": "圣物匣",
     "Sentinel": "哨兵",
     "Timeline": "时间线",
-    "Void Knight": "虚空骑士"
+    "Void Knight": "虚空骑士",
+    "Weaver's Will": "编织者的意志"
   },
   "locale": "zh-CN",
   "name": "最后纪元",

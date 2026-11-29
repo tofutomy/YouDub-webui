@@ -1,5 +1,63 @@
 {
+  "community_aliases": {
+    "Forge": {
+      "context": [
+        [
+          "wave",
+          "waves",
+          "war chest",
+          "reapersmith",
+          "forge run",
+          "greed"
+        ]
+      ],
+      "review_only": true,
+      "term": "Great Forge",
+      "variants": []
+    },
+    "Primordial Reaper": {
+      "context": [
+        [
+          "weapon",
+          "evolution",
+          "unlock",
+          "reaper affinity",
+          "level"
+        ]
+      ],
+      "term": "Primordial Slorm Reaper",
+      "variants": [
+        "primordial reapers"
+      ]
+    },
+    "Reaper": {
+      "context": [
+        [
+          "reaper affinity",
+          "reaper rune",
+          "reaper runes",
+          "weapon",
+          "primordial",
+          "slorm temple"
+        ]
+      ],
+      "term": "Slorm Reaper",
+      "variants": [
+        "reapers"
+      ]
+    }
+  },
+  "curated_sources": [
+    "https://store.steampowered.com/app/1104280/The_Slormancer/?l=schinese",
+    "https://steamcommunity.com/games/1104280/announcements/detail/3310732036330522075",
+    "https://steamcommunity.com/app/1104280/discussions/0/6792046983683616918/"
+  ],
   "effects": {},
+  "fallback_terms": {
+    "Great Forge": "大熔炉",
+    "Primordial Slorm Reaper": "原初斯洛姆收割者",
+    "Slorm Reaper": "斯洛姆收割者"
+  },
   "locale": "zh-CN",
   "schema_version": 1,
   "sources": [

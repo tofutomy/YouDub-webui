@@ -1,5 +1,70 @@
 {
+  "community_aliases": {
+    "SZ": {
+      "context": [
+        [
+          "zone",
+          "act",
+          "mevius",
+          "area",
+          "timer",
+          "rotation",
+          "hell",
+          "inferno"
+        ]
+      ],
+      "term": "Satanic Zone",
+      "variants": [
+        "s z"
+      ]
+    },
+    "Satanics": {
+      "context": [
+        [
+          "gear",
+          "loot",
+          "rarity",
+          "drops",
+          "items",
+          "scrap",
+          "vendor"
+        ]
+      ],
+      "term": "Satanic Item",
+      "variants": []
+    },
+    "WH": {
+      "context": [
+        [
+          "key",
+          "keys",
+          "floor",
+          "timer",
+          "inferno",
+          "level",
+          "inoya"
+        ]
+      ],
+      "term": "Wormhole",
+      "variants": [
+        "w h",
+        "wormholes"
+      ]
+    }
+  },
+  "curated_sources": [
+    "https://steamcommunity.com/app/269210/discussions/0/1628538707061498508/",
+    "https://steamcommunity.com/app/269210/discussions/0/599656544865431068/",
+    "https://herosiege.wiki.gg/wiki/Satanic_Zones",
+    "https://www.herosiegedata.com/cn/npcs",
+    "https://www.herosiegedata.com/cn/guide"
+  ],
   "effects": {},
+  "fallback_terms": {
+    "Satanic Item": "恶魔装",
+    "Satanic Zone": "撒旦区域",
+    "Wormhole": "虫洞"
+  },
   "locale": "zh-CN",
   "schema_version": 1,
   "sources": [

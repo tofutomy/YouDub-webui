@@ -1,4 +1,77 @@
 {
+  "community_aliases": {
+    "Endless Anomalies": {
+      "context": [
+        [
+          "tier",
+          "tiers",
+          "anomaly",
+          "dungeon",
+          "rift",
+          "mythic"
+        ]
+      ],
+      "term": "Endless Anomaly",
+      "variants": []
+    },
+    "GR": {
+      "context": [
+        [
+          "rune",
+          "runes",
+          "transmute",
+          "true legendary",
+          "extract",
+          "socket"
+        ]
+      ],
+      "term": "Greater Rune",
+      "variants": [
+        "g r",
+        "greater runes"
+      ]
+    },
+    "LR": {
+      "context": [
+        [
+          "rune",
+          "runes",
+          "transmute",
+          "anomaly",
+          "extract",
+          "socket"
+        ]
+      ],
+      "term": "Lesser Rune",
+      "variants": [
+        "l r",
+        "lesser runes"
+      ]
+    },
+    "TL": {
+      "context": [
+        [
+          "legendary",
+          "gear",
+          "items",
+          "drop",
+          "rune",
+          "runes",
+          "tarot"
+        ]
+      ],
+      "term": "True Legendary",
+      "variants": [
+        "t l",
+        "true legendaries"
+      ]
+    }
+  },
+  "curated_sources": [
+    "https://steamcommunity.com/sharedfiles/filedetails/?id=2592355707",
+    "https://wiki.biligame.com/chronicon/转化系统",
+    "https://wiki.biligame.com/chronicon/更新日志(1.10)"
+  ],
   "effects": {
     "# Extra slots": "# 额外插槽",
     "# Health sapped to caster each second": "每秒被施法者吸取 # 生命值",
@@ -320,6 +393,10 @@
     "Willpower increased by #%": "状态抗性增加 #%",
     "You're on fire! Taking # Fire Damage per second": "你着火了! 受到每秒 # 火焰伤害",
     "Your Health Regeneration and Mana Regeneration are increased by #% of your Movement Speed.": "你的生命回复和魔法回复增加, 数值等于你移动速度的 #% ."
+  },
+  "fallback_terms": {
+    "Endless Anomaly": "无尽异境",
+    "True Legendary": "真传奇"
   },
   "locale": "zh-CN",
   "schema_version": 1,

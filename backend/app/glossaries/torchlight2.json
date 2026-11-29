@@ -1,4 +1,71 @@
 {
+  "community_aliases": {
+    "Engi": {
+      "context": [
+        [
+          "emberquake",
+          "forcefield",
+          "flame hammer",
+          "charge",
+          "cannon"
+        ]
+      ],
+      "term": "Engineer",
+      "variants": []
+    },
+    "Limoany's": {
+      "context": [
+        [
+          "skull",
+          "socket",
+          "socketable",
+          "damage reduction",
+          "farm"
+        ]
+      ],
+      "term": "Skull of Limoany",
+      "variants": [
+        "limoany"
+      ]
+    },
+    "NG Plus": {
+      "context": [
+        [
+          "playthrough",
+          "mapworks",
+          "campaign",
+          "difficulty",
+          "new character",
+          "tier"
+        ]
+      ],
+      "term": "New Game Plus",
+      "variants": [
+        "n g plus"
+      ]
+    },
+    "PB": {
+      "context": [
+        [
+          "embermage",
+          "brands",
+          "fire brand",
+          "ice brand",
+          "lightning brand",
+          "elemental"
+        ]
+      ],
+      "term": "Prismatic Bolt",
+      "variants": [
+        "p b",
+        "prismatic bolts"
+      ]
+    }
+  },
+  "curated_sources": [
+    "https://steamcommunity.com/app/200710/discussions/0/537714609897913133/",
+    "https://steamcommunity.com/sharedfiles/filedetails/?id=496769114"
+  ],
   "effects": {
     "# Emotional Damage": "#点情感伤害",
     "# Futuristicness": "#点未来感",

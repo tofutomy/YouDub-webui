@@ -9,12 +9,213 @@
     "Stabilized Breach": "Stabilised Breach",
     "Support Gems": "Support Gem"
   },
+  "community_aliases": {
+    "CI": {
+      "context": [
+        [
+          "energy shield",
+          "chaos damage",
+          "chaos immunity",
+          "keystone"
+        ]
+      ],
+      "term": "Chaos Inoculation",
+      "variants": [
+        "c i"
+      ]
+    },
+    "CoC": {
+      "context": [
+        [
+          "trigger",
+          "critical hit",
+          "critical strike",
+          "spirit",
+          "meta gem"
+        ]
+      ],
+      "term": "Cast on Critical",
+      "variants": [
+        "c o c",
+        "cast on crit"
+      ]
+    },
+    "Div": {
+      "context": [
+        [
+          "trade",
+          "price",
+          "cost",
+          "currency",
+          "exchange",
+          "worth",
+          "orbs"
+        ]
+      ],
+      "term": "Divine Orb",
+      "variants": [
+        "divs"
+      ]
+    },
+    "ES": {
+      "context": [
+        [
+          "shield",
+          "recharge",
+          "leech",
+          "block",
+          "chaos damage",
+          "maximum"
+        ]
+      ],
+      "term": "Energy Shield",
+      "variants": [
+        "e s"
+      ]
+    },
+    "HH": {
+      "context": [
+        [
+          "belt",
+          "rare monsters",
+          "steal mods",
+          "mapping"
+        ]
+      ],
+      "term": "Headhunter",
+      "variants": [
+        "h h",
+        "head hunter"
+      ]
+    },
+    "HoI": {
+      "context": [
+        [
+          "herald",
+          "shatter",
+          "cold damage",
+          "freeze",
+          "spirit"
+        ]
+      ],
+      "term": "Herald of Ice",
+      "variants": [
+        "h o i",
+        "ho i"
+      ]
+    },
+    "HoT": {
+      "context": [
+        [
+          "thunder",
+          "shock",
+          "lightning damage",
+          "herald",
+          "spirit"
+        ]
+      ],
+      "review_only": true,
+      "term": "Herald of Thunder",
+      "variants": [
+        "h o t",
+        "ho t"
+      ]
+    },
+    "HoWA": {
+      "context": [
+        [
+          "gloves",
+          "dexterity",
+          "intelligence",
+          "attribute stacking"
+        ]
+      ],
+      "term": "Hand of Wisdom and Action",
+      "variants": [
+        "h o w a",
+        "ho wa"
+      ]
+    },
+    "LA": {
+      "context": [
+        [
+          "bow",
+          "arrows",
+          "deadeye",
+          "lightning rod",
+          "arrow chains"
+        ]
+      ],
+      "term": "Lightning Arrow",
+      "variants": [
+        "l a"
+      ]
+    },
+    "LS": {
+      "context": [
+        [
+          "spear",
+          "huntress",
+          "amazon",
+          "frenzy charge"
+        ]
+      ],
+      "term": "Lightning Spear",
+      "variants": [
+        "l s"
+      ]
+    },
+    "MoM": {
+      "context": [
+        [
+          "mana stack",
+          "mana stacking",
+          "damage from mana",
+          "mana pool",
+          "keystone"
+        ]
+      ],
+      "term": "Mind Over Matter",
+      "variants": [
+        "m o m"
+      ]
+    },
+    "Pillar": {
+      "context": [
+        [
+          "quarterstaff",
+          "attribute stacking",
+          "strength stacking",
+          "dexterity stacking"
+        ]
+      ],
+      "review_only": true,
+      "term": "Pillar of the Caged God",
+      "variants": []
+    },
+    "PotCG": {
+      "context": [
+        [
+          "quarterstaff",
+          "strength",
+          "dexterity",
+          "attribute stacking"
+        ]
+      ],
+      "term": "Pillar of the Caged God",
+      "variants": [
+        "p o t c g",
+        "pot c g"
+      ]
+    }
+  },
   "curated_locale": "官方繁中转简体",
   "curated_sources": [
     "https://pathofexile.tw/forum/view-thread/293372",
     "https://pathofexile.tw/forum/view-thread/290527/filter-account-type/staff",
     "https://www.pathofexile.com/forum/view-thread/3826682",
-    "https://pathofexile2.tw/ancients#breach"
+    "https://pathofexile2.tw/ancients#breach",
+    "https://www.poe2wiki.net/wiki/Guide%3ACommunity_shorthand"
   ],
   "effects": {
     "# Charm Slot": "咒符栏 #",

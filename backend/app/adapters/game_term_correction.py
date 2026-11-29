@@ -11,13 +11,15 @@ from functools import lru_cache
 from pathlib import Path
 
 from ..glossary import Glossary, _normalize, _phrase_pattern, select_glossary
-from .youtube_assets import CAPTION, CAPTION_INFO, _save, read_cues
+from .youtube_assets import _save, read_session_cues
 
 _WORD = re.compile(r"[a-z0-9]+(?:['’][a-z]+)?", re.I)
 _NAME_GAP = re.compile(r"[ \t:\-]*")
 _NAME_LIMIT = 6
 _MAX_MODEL_CASES = 24
 _CONTEXT_WINDOW_MS = 40000
+_CANDIDATE_WINDOW_MS = 15000
+_MAX_SIMILAR_CANDIDATES = 3
 _LEADING_WORDS = frozenset({"a", "an", "the", "on", "of"})
 _ENGLISH_RUN = re.compile(r"[A-Za-z][A-Za-z0-9'’\-]*(?:[ \t]+[A-Za-z][A-Za-z0-9'’\-]*)*")
 _COMMON_ENGLISH = frozenset({"boss", "bosses", "youtube", "twitch", "craft of exile", "path of exile", "es on block"})
@@ -105,16 +107,6 @@ def _near_name(heard: tuple[str, ...], name: tuple[str, ...]) -> bool:
 
 def _context_matches(words: tuple[str, ...], groups: list[list[str]]) -> list[str]:
     return [next((phrase for phrase in group if _contains(words, _words(phrase))), "") for group in groups]
-
-
-def read_session_cues(session: Path):
-    try:
-        kind = json.loads((session / CAPTION_INFO).read_text(encoding="utf-8")).get("kind")
-        if kind in {"manual", "automatic"}:
-            return read_cues((session / CAPTION).read_text(encoding="utf-8-sig"), automatic=kind == "automatic")
-    except (OSError, ValueError, AttributeError):
-        pass
-    return []
 
 
 def _aligned_captions(utterances: list[dict], cues, margin=0):
@@ -242,34 +234,180 @@ def _candidates(text: str, nearby: str, caption: str, source_names: list[tuple[s
     return matches
 
 
+
+def _similar_spelling(words: tuple[str, ...]) -> str:
+    spelling = _compact(words)
+    if spelling.startswith("x"):
+        spelling = "z" + spelling[1:]
+    if spelling.endswith("z"):
+        spelling = spelling[:-1] + "s"
+    return spelling
+
+
+def _similar_sound(spelling: str) -> str:
+    sound = _sound_key(spelling)
+    return "f" + sound[1:] if sound.startswith("v") else sound
+
+
+@lru_cache(maxsize=12)
+def _similar_name_index(names: tuple[str, ...]):
+    # 单独收录所有格和首词，分别处理简称和同一段里指回全名的说法。
+    by_form = defaultdict(set)
+    name_words = {_words(name) for name in names}
+    for name in names:
+        words = _words(name)
+        if not words or len(words) > _NAME_LIMIT:
+            continue
+        forms = [(words, "full")]
+        # 没有同名普通版时，仿品口头简称也可召回完整词条，仍须由模型核对。
+        if len(words) > 2 and words[0] == "replica" and words[1:] not in name_words:
+            forms.append((words[1:], "variant"))
+        if len(words) > 1:
+            forms.append((words[:1], "owner" if words[0].endswith("'s") else "reference"))
+        for part, kind in forms:
+            spelling = _similar_spelling(part)
+            if len(spelling) < (4 if kind == "owner" else 5) or not spelling.isalpha():
+                continue
+            form = (name, part, spelling, kind)
+            by_form["prefix", spelling[:2]].add(form)
+            sound = _similar_sound(spelling)
+            if len(sound) >= 3:
+                by_form["sound", sound].add(form)
+            if kind in {"full", "variant"} and len(part) > 1 and len(part[-1]) >= 4:
+                by_form["tail", part[-1]].add(form)
+    return by_form
+
+
+def _candidate_context(utterances, index):
+    row = utterances[index]
+    return [
+        other for other in range(max(0, index - 2), min(len(utterances), index + 3))
+        if (utterances[other]["end_time"] >= row["start_time"] - _CANDIDATE_WINDOW_MS
+            and utterances[other]["start_time"] <= row["end_time"] + _CANDIDATE_WINDOW_MS)
+    ]
+
+
+def _similar_candidates(text, protected, name_index, local_names):
+    for _, _, left, right, words in _phrase_spans(text):
+        if any(left < end and start < right for start, end in protected):
+            continue
+        spelling = _similar_spelling(words)
+        if len(spelling) < 5 or not spelling.isalpha() or (len(words) > 1 and words[-1] in _LEADING_WORDS):
+            continue
+        sound = _similar_sound(spelling)
+        forms = name_index.get(("prefix", spelling[:2]), set()) | name_index.get(("sound", sound), set())
+        if len(words) > 1:
+            forms |= name_index.get(("tail", words[-1]), set())
+        scores = {}
+        for name, part, canonical, kind in forms:
+            if abs(len(words) - len(part)) > 1 or abs(len(spelling) - len(canonical)) > 4:
+                continue
+            nearby = name in local_names
+            if kind == "reference" and not nearby:
+                continue
+            if (words == part and kind != "variant") or (kind in {"full", "variant"} and len(words) == 1 and len(part) > 1):
+                continue
+            if kind == "owner" and words == (part[0][:-2],):
+                continue
+            ratio = SequenceMatcher(None, spelling, canonical, autojunk=False).ratio()
+            same_sound = len(sound) >= 3 and sound == _similar_sound(canonical)
+            if ratio < 0.86 and not (same_sound and ratio >= 2 / 3) and not (
+                len(words) > 1 and len(part) > 1 and ratio >= 0.74 and _near_name(words, part)
+            ):
+                continue
+            sound_floor = 0.96 if same_sound and len(sound) >= 5 else 0
+            # 保留多词名称的完整证据，防止其中一个普通词的近音候选抢占片段。
+            shared_tail = len(words) > 1 and len(part) > 1 and words[-1] == part[-1]
+            score = max(sound_floor, min(0.99, ratio + 0.09 * same_sound)) + 0.12 * nearby + 0.15 * shared_tail
+            scores[name] = max(scores.get(name, 0), score)
+        if scores:
+            yield (left, right), scores
+
+
 def correct_game_terms(utterances: list[dict], glossary: Glossary, *, cues=(), source_text: str = "",
                        title: str = "", resolve: Callable[[list[dict]], dict[int, int]] | None = None):
     """仅修改能够定位到原句的词名，并保留其余候选供核对。"""
     texts = [row["text"] for row in utterances]
     source_names = glossary.matching_terms((title + "\n" + source_text)[:8000])[:24]
-    spellings = _spelling_index(tuple(glossary.canonical_names) + tuple(glossary.custom))
+    names = tuple(glossary.canonical_names) + tuple(glossary.custom)
+    spellings = _spelling_index(names)
     title_words = set(_words(title))
-    confirmed, pending, requested = [], [], []
+    confirmed, pending, requested, fallback = [], [], [], []
     aliases = _aligned_captions(utterances, cues, 300) if glossary.community_aliases else ("" for _ in utterances)
-    for index, (row, caption, alias_caption) in enumerate(
-        zip(utterances, _aligned_captions(utterances, cues, 800), aliases),
-    ):
+    captions = list(_aligned_captions(utterances, cues, 800))
+    matches_by_row = [
+        _candidates(text, " ".join(texts[max(0, index - 1):index + 2]), caption,
+                    source_names, glossary, spellings, title_words, alias_caption)
+        for index, (text, caption, alias_caption) in enumerate(zip(texts, captions, aliases))
+    ]
+    name_index = _similar_name_index(tuple(dict.fromkeys(
+        pair[0] for pair in [*glossary.canonical_names.values(), *glossary.custom.values()]
+    ))) if resolve else {}
+    for index, (row, caption, matches) in enumerate(zip(utterances, captions, matches_by_row)):
         start, end = row["start_time"], row["end_time"]
-        nearby = " ".join(texts[max(0, index - 1):index + 2])
-        matches = _candidates(texts[index], nearby, caption, source_names, glossary, spellings, title_words, alias_caption)
-        for (left, right), names in matches.items():
-            record = {"utterance": index, "start_time": start, "end_time": end,
-                      "from": texts[index][left:right]}
-            candidates = [{"term": name, "evidence": entry[2]} for name, entry in names.items()]
-            proven = [candidate for candidate in candidates if names[candidate["term"]][0]]
+        text = texts[index]
+        context = " ".join(texts[max(0, index - 1):index + 2])
+        similarities = {}
+        window = context
+        if name_index:
+            neighbors = _candidate_context(utterances, index)
+            # 邻句里出现的全名或已登记简称可用于召回指代，证据仍由模型核对。
+            local_names = {
+                name for neighbor in neighbors if neighbor != index
+                for name, _ in glossary.matching_terms(texts[neighbor])
+            }
+            for neighbor in neighbors:
+                if neighbor != index:
+                    local_names.update(name for entries in matches_by_row[neighbor].values() for name in entries)
+            protected = [(left, right) for _, _, left, right, _ in _term_spans(text, glossary, spellings)]
+            protected.extend(span for span, entries in matches.items() if any(item[0] for item in entries.values()))
+            similarities = dict(_similar_candidates(text, protected, name_index, local_names))
+            window = " ".join(texts[neighbor] for neighbor in neighbors)
+        for left, right in dict.fromkeys([*matches, *similarities]):
+            entries = matches.get((left, right), {})
+            record = {"utterance": index, "start_time": start, "end_time": end, "from": text[left:right]}
+            candidates = [{"term": name, "evidence": entry[2]} for name, entry in entries.items()]
+            proven = [candidate for candidate in candidates if entries[candidate["term"]][0]]
             if len(proven) == 1:
                 confirmed.append((left, right, record, proven[0]))
                 continue
+            if any(entry[1] for entry in entries.values()):
+                case = {"id": len(pending), **record, "candidates": candidates}
+                pending.append((left, right, record, case))
+                if len(requested) < _MAX_MODEL_CASES:
+                    requested.append({**case, "context": context[:1100], "caption": caption[:600]})
+                continue
+            scores = similarities.get((left, right), {})
+            ranked = {candidate["term"]: (1.02, candidate) for candidate in candidates}
+            for name, score in scores.items():
+                if name not in ranked:
+                    ranked[name] = (score, {"term": name, "evidence": "词表相似名称"})
+            options = sorted(ranked.values(), key=lambda item: (-item[0], item[1]["term"]))[:_MAX_SIMILAR_CANDIDATES]
+            if resolve and options:
+                fallback.append((options[0][0], left, right, record, options, window, caption, candidates))
+            elif candidates:
+                case = {"id": len(pending), **record, "candidates": candidates}
+                pending.append((left, right, record, case))
+    if fallback:
+        occupied = defaultdict(list)
+        for left, right, record, case in pending:
+            occupied[record["utterance"]].append((left, right))
+        # 已有候选优先。模糊候选控量，重叠片段只提交证据最强的一处。
+        for _, left, right, record, options, window, caption, previous in sorted(
+            fallback, key=lambda item: (-item[0], item[2] - item[1]),
+        ):
+            spans = occupied[record["utterance"]]
+            if any(left < end and start < right for start, end in spans):
+                continue
+            send = len(requested) < _MAX_MODEL_CASES
+            candidates = [candidate for _, candidate in options] if send else previous
+            if not candidates:
+                continue
+            spans.append((left, right))
             case = {"id": len(pending), **record, "candidates": candidates}
             pending.append((left, right, record, case))
-            if any(entry[1] for entry in names.values()) and len(requested) < _MAX_MODEL_CASES:
-                requested.append({**case, "context": nearby[:1100], "caption": caption[:600]})
-
+            if send:
+                requested.append({**case, "context": window[:1100], "caption": caption[:600]})
     resolved = resolve(requested) if resolve and requested else {}
     requested_ids = {case["id"] for case in requested}
     review_ids = set()

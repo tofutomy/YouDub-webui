@@ -133,6 +133,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE tasks ADD COLUMN demucs_shifts INTEGER DEFAULT 1")
         if "filter_fillers" not in task_columns:
             conn.execute("ALTER TABLE tasks ADD COLUMN filter_fillers INTEGER DEFAULT 0")
+        if "merge_short_sentences" not in task_columns:
+            conn.execute("ALTER TABLE tasks ADD COLUMN merge_short_sentences INTEGER NOT NULL DEFAULT 1")
         stage_columns = {row["name"] for row in conn.execute("PRAGMA table_info(task_stages)").fetchall()}
         if "progress" not in stage_columns:
             conn.execute("ALTER TABLE task_stages ADD COLUMN progress INTEGER")

@@ -33,6 +33,44 @@ def test_fix_asr_sentences_passes_through_utterances(tmp_path):
     assert [u["text"] for u in out] == ["Hello world.", "How are you?"]
 
 
+def test_optional_short_merge_preserves_marked_turns_and_speaker_labels(tmp_path):
+    utterances = [
+        _utt("Opening.", 100, 700),
+        _utt("First though.", 800, 1300),
+        _utt("The same person continues.", 1300, 3200),
+        {**_utt("New speaker.", 3300, 3800), "additions": {"speaker": "SPK2"}},
+        {**_utt("Still speaking.", 3900, 4700), "additions": {"speaker": "SPK2"}},
+        {**_utt("After a pause.", 5300, 6200), "additions": {"speaker": "SPK2"}},
+    ]
+    raw, session = _write_asr(tmp_path, utterances)
+    metadata = session / "metadata"
+    (metadata / "source.en.info.json").write_text('{"kind":"automatic"}', encoding="utf-8")
+    (metadata / "source.en.vtt").write_text(
+        "WEBVTT\n\n00:00:00.800 --> 00:00:02.000\n \n&gt;&gt; First though.\n", encoding="utf-8",
+    )
+
+    default_path = asr_sentence_fixer.fix_asr_sentences(raw, session, start_pad=0, end_pad=0)
+    assert json.loads(default_path.read_text(encoding="utf-8"))["result"]["utterances"] == utterances
+    default_path.unlink()
+    merged_path = asr_sentence_fixer.fix_asr_sentences(
+        raw, session, start_pad=0, end_pad=0, merge_short_sentences=True,
+    )
+    merged = json.loads(merged_path.read_text(encoding="utf-8"))["result"]["utterances"]
+
+    assert merged == [
+        utterances[0],
+        _utt("First though. The same person continues.", 800, 3200),
+        {**utterances[3], "text": "New speaker. Still speaking.", "end_time": 4700},
+        utterances[-1],
+    ]
+
+
+def test_short_merge_caps_total_time():
+    first = _utt("Long sample.", 100, 7900)
+    second = _utt("Short.", 7900, 8300)
+    assert asr_sentence_fixer._merge_short_segments([first, second], "en", []) == [first, second]
+
+
 def test_fix_asr_sentences_drops_empty_text(tmp_path):
     utts = [_utt("Hello.", 0, 500), _utt("   ", 600, 800), _utt("World.", 900, 1500)]
     asr_file, session = _write_asr(tmp_path, utts)

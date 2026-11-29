@@ -27,6 +27,14 @@ _CUE = re.compile(rf"^({_TIMESTAMP})\s+-->\s+({_TIMESTAMP})(?:\s|$)")
 _INLINE = re.compile(rf"<{_TIMESTAMP}>")
 _WORD = re.compile(r"[a-zA-Z]+(?:['’][a-zA-Z]+)*|\d+(?:[.,]\d+)*")
 _TAG = re.compile(r"<[^>]+>")
+_SELF_INTRO = re.compile(
+    r"\b(?:hi|hey|hello|this\s+is)[,!.]?\s+(?:this\s+is\s+)?"
+    r"(?P<name>[a-z][a-z0-9'’.-]*(?:\s+[a-z0-9'’.-]+){0,3})[,.]?\s+"
+    r"here\s+(?P<after>with\s+[a-z]+\b|again\b)",
+    re.I,
+)
+_MEANING_WORDS = {"no", "not", "never", "without", "only"}
+_CAPTION_HESITATIONS = {"um", "uh", "erm", "hmm"}
 
 
 @dataclass(frozen=True)
@@ -48,20 +56,26 @@ def read_cues(text: str, *, automatic: bool = False) -> list[Cue]:
     if not text.startswith("WEBVTT"):
         return []
     cues = []
-    for block in re.split(r"\n[ \t]*\n", text):
+    # YouTube 的滚动字幕有时用单个空格填充行，真正的块分隔是空行。
+    for block in re.split(r"\n\n+", text):
         lines = block.splitlines()
         timing = next((i for i, line in enumerate(lines[:2]) if _CUE.match(line.strip())), None)
         if timing is None:
             continue
         match = _CUE.match(lines[timing].strip())
         start, end = map(_time_ms, match.groups())
-        body = lines[timing + 1:]
+        body = [line for line in lines[timing + 1:] if line.strip()]
         timed_lines = [line for line in body if _INLINE.search(line)] if automatic else []
         if timed_lines:
             # 滚动字幕会重复上一行，只取带有新词时间戳的行。
             body = timed_lines
-        elif automatic and end - start <= 50:
-            continue
+        elif automatic:
+            if end - start <= 50:
+                continue
+            if len(body) > 1 and cues and start <= cues[-1].end + 150:
+                first = " ".join(unescape(_TAG.sub("", body[0])).split())
+                if first.casefold() == cues[-1].text.casefold():
+                    body = body[1:]
         cleaned = " ".join(unescape(_TAG.sub("", " ".join(body))).split())
         if end <= start or not _WORD.search(cleaned):
             continue
@@ -69,6 +83,16 @@ def read_cues(text: str, *, automatic: bool = False) -> list[Cue]:
             continue
         cues.append(Cue(start, end, cleaned))
     return sorted(cues, key=lambda cue: cue.start)
+
+
+def read_session_cues(session: Path) -> list[Cue]:
+    try:
+        kind = json.loads((session / CAPTION_INFO).read_text(encoding="utf-8")).get("kind")
+        if kind in {"manual", "automatic"}:
+            return read_cues((session / CAPTION).read_text(encoding="utf-8-sig"), automatic=kind == "automatic")
+    except (OSError, ValueError, AttributeError):
+        pass
+    return []
 
 
 def _save(path: Path, content: bytes) -> None:
@@ -172,7 +196,25 @@ def _known_caption_term(ref: list[str], start: int, end: int, glossary: Glossary
     return None
 
 
-def correct_terms(utterances, cues: list[Cue], *, automatic: bool, glossary: Glossary):
+def _author_edit(text: str, reference: list[str], authors: dict[str, str]) -> tuple[int, int, str] | None:
+    heard = _SELF_INTRO.search(text)
+    if not heard:
+        return None
+    heard_name = " ".join(_tokens(heard["name"]))
+    if heard_name in authors:
+        return None
+    for match in _SELF_INTRO.finditer(" ".join(reference)):
+        key = " ".join(_tokens(match["name"]))
+        if (key in authors and match["after"].casefold() == heard["after"].casefold()
+                and SequenceMatcher(None, heard_name, key).ratio() >= 0.50):
+            start, end = heard.span("name")
+            return start, end, authors[key]
+    return None
+
+
+def correct_terms(utterances, cues: list[Cue], *, automatic: bool, glossary: Glossary,
+                  authors: tuple[str, ...] = ()):
+    author_names = {" ".join(_tokens(name)): name for name in authors}
     texts = [utterance["text"] for utterance in utterances]
     words = [_tokens(text) for text in texts]
     cue_index = 0
@@ -186,7 +228,9 @@ def correct_terms(utterances, cues: list[Cue], *, automatic: bool, glossary: Glo
             cue = cues[position]
             if cue.start > end + 1200:
                 break
-            reference.extend(match.group() for match in _WORD.finditer(cue.text))
+            # 自动字幕的语气词可以紧贴术语，先从比对用的字幕词序列中略去。
+            reference.extend(match.group() for match in _WORD.finditer(cue.text)
+                             if not automatic or match.group().casefold() not in _CAPTION_HESITATIONS)
         if not reference or not words[index]:
             continue
         before = words[index - 1][-8:] if index else []
@@ -196,18 +240,53 @@ def correct_terms(utterances, cues: list[Cue], *, automatic: bool, glossary: Glo
         opcodes = SequenceMatcher(None, draft, caption, autojunk=False).get_opcodes()
         locations = list(_WORD.finditer(texts[index]))
         edits = []
-        for previous, op, following in zip(opcodes, opcodes[1:], opcodes[2:]):
+        if author_names and (author := _author_edit(texts[index], reference, author_names)):
+            left, right, name = author
+            edits.append(author)
+            corrections.append({"start_time": start, "from": texts[index][left:right], "to": name})
+        # 同一术语里的两处误听，中间仍可能保留几个正确的词。
+        checks = []
+        for previous, first, shared, second, following in zip(
+            opcodes, opcodes[1:], opcodes[2:], opcodes[3:], opcodes[4:]
+        ):
+            if (first[0], shared[0], second[0]) == ("replace", "equal", "replace") and shared[2] - shared[1] >= 2:
+                checks.append((previous, ("replace", first[1], second[2], first[3], second[4]),
+                               following, shared[2] - shared[1]))
+        checks.extend((*span, 0) for span in zip(opcodes, opcodes[1:], opcodes[2:]))
+        for previous, op, following, inner_shared in checks:
             kind, a, b, c, d = op
-            if (kind != "replace" or not (1 <= b - a <= 3 and 1 <= d - c <= 3)
+            limit = 6 if inner_shared else 3
+            if (kind != "replace" or not (1 <= b - a <= limit and 1 <= d - c <= limit)
                     or not len(before) <= a < b <= len(before) + len(locations)
                     or previous[0] != "equal" or previous[2] - previous[1] < 2
                     or following[0] != "equal" or following[2] - following[1] < 2):
                 continue
             single = b - a == d - c == 1
             term = _known_caption_term(caption, c, d, glossary, min_words=2)
+            term_details = {}
+            full_term_match = False
+            if term:
+                name, caption_left, caption_right = term
+                # 用两端共同对齐的词还原完整术语，并保护已识别出的其他有效术语。
+                lead, tail = c - caption_left, caption_right - d
+                first, last = a - len(before) - lead, b - len(before) + tail
+                if 0 <= first < last <= len(locations) and lead <= c - previous[3] and tail <= following[4] - d:
+                    old_name = texts[index][locations[first].start():locations[last - 1].end()]
+                    old_term = glossary.term(old_name)
+                    if old_term and old_term[0].casefold() != name.casefold():
+                        continue
+                    shared = lead + tail + inner_shared
+                    # 仅在术语有共同词干且全称相近时放宽局部拼写要求。
+                    similarity = SequenceMatcher(
+                        None, "".join(draft[a - lead:b + tail]), "".join(caption[caption_left:caption_right])
+                    ).ratio()
+                    full_term_match = shared >= 1 and similarity >= (0.80 if shared == 1 else 0.75)
+                    term_details = {"utterance": index, "term": name, "observed_term": old_name}
+            if (inner_shared and not full_term_match) or _MEANING_WORDS.intersection(draft[a:b] + caption[c:d]):
+                continue
             if single:
                 if (not draft[a].isalpha() or not caption[c].isalpha()
-                        or SequenceMatcher(None, draft[a], caption[c]).ratio() < 0.69):
+                        or (not full_term_match and SequenceMatcher(None, draft[a], caption[c]).ratio() < 0.69)):
                     continue
                 if automatic and not term and not _known_caption_term(caption, c, d, glossary):
                     continue
@@ -215,25 +294,18 @@ def correct_terms(utterances, cues: list[Cue], *, automatic: bool, glossary: Glo
                 # 合词或拆词仅用于已知专名，且两端仍由原句和字幕共同定位。
                 heard, written = ("".join(tokens).replace("'", "") for tokens in (draft[a:b], caption[c:d]))
                 if (not term or not heard.isalpha() or not written.isalpha()
-                        or SequenceMatcher(None, heard, written).ratio() < 0.72):
+                        or (not full_term_match and SequenceMatcher(None, heard, written).ratio() < 0.72)):
                     continue
             left = locations[a - len(before)].start()
             right = locations[b - len(before) - 1].end()
+            if any(left < edit_end and edit_start < right for edit_start, edit_end, _ in edits):
+                continue
             if not single and _tokens(texts[index][left:right]) != texts[index][left:right].lower().replace("’", "'").split():
                 continue
             replacement = " ".join(reference[c:d])
             edits.append((left, right, replacement))
-            record = {"start_time": start, "from": texts[index][left:right], "to": replacement}
-            if term:
-                name, caption_left, caption_right = term
-                # 等长的左右对齐段可还原完整的误听词名，用于追踪同一句译文。
-                lead, tail = c - caption_left, caption_right - d
-                first, last = a - len(before) - lead, b - len(before) + tail
-                if 0 <= first < last <= len(locations) and lead <= c - previous[3] and tail <= following[4] - d:
-                    old_name = texts[index][locations[first].start():locations[last - 1].end()]
-                    record.update({"utterance": index, "term": name, "observed_term": old_name})
-            corrections.append(record)
-        for left, right, new in reversed(edits):
+            corrections.append({"start_time": start, "from": texts[index][left:right], "to": replacement, **term_details})
+        for left, right, new in sorted(edits, reverse=True):
             utterance["text"] = utterance["text"][:left] + new + utterance["text"][right:]
     return corrections
 
@@ -257,7 +329,10 @@ def apply_caption_corrections(path: Path, session: Path, glossary_id: str | None
         return 0
     result = json.loads(path.read_text(encoding="utf-8"))
     glossary = select_glossary(glossary_id, meta, custom)
-    edits = correct_terms(result["result"]["utterances"], cues, automatic=kind == "automatic", glossary=glossary)
+    authors = tuple(dict.fromkeys(name.strip() for key in ("channel", "uploader")
+                                  if isinstance(name := meta.get(key), str) and name.strip()))
+    edits = correct_terms(result["result"]["utterances"], cues, automatic=kind == "automatic", glossary=glossary,
+                          authors=authors)
     if edits:
         result["result"]["text"] = " ".join(row["text"] for row in result["result"]["utterances"])
         result["source_caption_corrections"] = edits

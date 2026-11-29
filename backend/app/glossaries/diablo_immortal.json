@@ -1,5 +1,120 @@
 {
+  "community_aliases": {
+    "BG": {
+      "context": [
+        [
+          "pvp",
+          "matchmaking",
+          "ranked",
+          "season",
+          "queue",
+          "idol"
+        ]
+      ],
+      "term": "Battleground",
+      "variants": [
+        "b g",
+        "bgs"
+      ]
+    },
+    "CR": {
+      "context": [
+        [
+          "combat",
+          "rating",
+          "gear score",
+          "helliquary",
+          "requirement",
+          "recommended rating"
+        ]
+      ],
+      "review_only": true,
+      "term": "Combat Rating",
+      "variants": [
+        "c r"
+      ]
+    },
+    "LC": {
+      "context": [
+        [
+          "rift",
+          "gems",
+          "crest",
+          "elder rift",
+          "gem drop"
+        ]
+      ],
+      "term": "Legendary Crest",
+      "variants": [
+        "l c",
+        "legendary crests"
+      ]
+    },
+    "Reso": {
+      "context": [
+        [
+          "legendary gem",
+          "legendary gems",
+          "rank",
+          "wings",
+          "gem sockets"
+        ]
+      ],
+      "term": "Resonance",
+      "variants": [
+        "rezzo"
+      ]
+    },
+    "TR": {
+      "context": [
+        [
+          "terror",
+          "essence",
+          "essences",
+          "rift",
+          "hellslayer",
+          "bounty"
+        ]
+      ],
+      "term": "Terror Rift",
+      "variants": [
+        "t r",
+        "trift"
+      ]
+    },
+    "WB": {
+      "context": [
+        [
+          "helliquary",
+          "cyrangar",
+          "raid",
+          "tableau",
+          "activity points"
+        ]
+      ],
+      "term": "Warband",
+      "variants": [
+        "w b"
+      ]
+    }
+  },
+  "curated_sources": [
+    "https://www.reddit.com/r/DiabloImmortal/comments/wp1b0y/most_commonly_used_acronyms_in_diablo_immortal/",
+    "https://news.blizzard.com/en-us/article/23826542/diablo-immortals-first-post-launch-content-update",
+    "https://di.blizzard.cn/20260615/37496_1304218.html",
+    "https://di.blizzard.cn/news/update/20240819/34092_1175285.html",
+    "https://di.blizzard.cn/news/update/20250617/34092_1241232.html"
+  ],
   "effects": {},
+  "fallback_terms": {
+    "Battleground": "战场",
+    "Combat Rating": "战斗等级",
+    "Elder Rift": "不朽秘境",
+    "Legendary Crest": "强化不朽钥石",
+    "Resonance": "共鸣",
+    "Terror Rift": "恐惧裂隙",
+    "Warband": "战团"
+  },
   "locale": "zh-CN",
   "schema_version": 1,
   "sources": [

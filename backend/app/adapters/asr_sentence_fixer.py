@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from bisect import bisect_right
 import json
 import re
 from pathlib import Path
@@ -175,6 +176,7 @@ def _dedup_repeated(utterances: list[dict],
     for u in utterances[1:]:
         text = u["text"]
         same = (text == prev["text"]
+                and _speaker(u) == _speaker(prev)
                 and len(text) <= max_text_len
                 and (u["start_time"] - prev["end_time"]) <= max_gap)
         if same:
@@ -263,16 +265,57 @@ def _apply_padding(utts: list, duration: int, start_pad: int, end_pad: int) -> l
 
 
 def _normalize(utterances: list) -> list:
-    return [
-        {"text": u["text"].strip(), "start_time": u["start_time"], "end_time": u["end_time"]}
-        for u in utterances if u.get("text", "").strip()
-    ]
+    result = []
+    for utterance in utterances:
+        text = utterance.get("text", "").strip()
+        if not text:
+            continue
+        row = {"text": text, "start_time": utterance["start_time"], "end_time": utterance["end_time"]}
+        for key in ("speaker", "additions"):
+            if key in utterance:
+                row[key] = utterance[key]
+        result.append(row)
+    return result
+
+
+def _speaker(utterance: dict) -> str | None:
+    speaker = utterance.get("speaker")
+    additions = utterance.get("additions")
+    if isinstance(additions, dict):
+        speaker = additions.get("speaker", speaker)
+    return None if speaker is None else str(speaker)
+
+
+def _merge_short_segments(utterances: list[dict], language: str, turn_starts: list[int]) -> list[dict]:
+    merged: list[dict] = []
+    for current in utterances:
+        if merged:
+            previous = merged[-1]
+            start = previous["start_time"]
+            end = max(previous["end_time"], current["end_time"])
+            cut = bisect_right(turn_starts, start)
+            # 使用补边前的音频时间。字幕换人标记可以补足模型缺失的说话人标签。
+            if (min(previous["end_time"] - start, current["end_time"] - current["start_time"]) < 2000
+                    and -200 <= current["start_time"] - previous["end_time"] <= 500
+                    and end - start <= 8000
+                    and _speaker(previous) == _speaker(current)
+                    and (cut == len(turn_starts) or turn_starts[cut] >= end)):
+                left, right = previous["text"], current["text"]
+                separator = ""
+                if language != "zh" or (left[-1].isascii() and right[0].isascii()):
+                    separator = " "
+                merged[-1] = {**previous, "text": left + separator + right, "end_time": end}
+                continue
+        merged.append(current)
+    return merged
 
 
 def fix_asr_sentences(asr_file: Path, session: Path,
                      start_pad: int = 100, end_pad: int = 300,
                      language: str = "en",
-                     filter_fillers: bool = False) -> Path:
+                     filter_fillers: bool = False, *,
+                     merge_short_sentences: bool = False,
+                     ) -> Path:
     output_file = session / "metadata" / "asr_fixed.json"
     if output_file.exists():
         return output_file
@@ -307,6 +350,14 @@ def fix_asr_sentences(asr_file: Path, session: Path,
         dedup_count = before_dedup - len(new_utts)
         filtered_count += dedup_count
     # --------------------------------------------
+
+    if merge_short_sentences:
+        turn_starts = []
+        if language == "en":
+            from .youtube_assets import read_session_cues
+
+            turn_starts = [cue.start for cue in read_session_cues(session) if cue.text.startswith(">>")]
+        new_utts = _merge_short_segments(new_utts, language, turn_starts)
 
     padded = _apply_padding(new_utts, duration, start_pad, end_pad)
     payload = {

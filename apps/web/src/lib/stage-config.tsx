@@ -15,6 +15,7 @@ import {
   AddSubtitlesCheckbox,
   EnhanceDubbingAudioCheckbox,
   FilterFillersCheckbox,
+  MergeShortSentencesCheckbox,
 } from "@/components/stage-config-fields"
 import {
   DEFAULT_ASR_LANGUAGE,
@@ -35,6 +36,7 @@ export const DEFAULT_STAGE_CONFIG: StageConfig = {
   validate_translation: false,
   stop_after_translate: false,
   filter_fillers: false,
+  merge_short_sentences: true,
   tts_mode: "controllable_clone",
   translate_provider_id: "",
   translation_glossary: "auto",
@@ -56,6 +58,7 @@ export function configFromTask(task: Task, schema?: TaskConfigSchema | null): St
     validate_translation: task.validate_translation === 1,
     stop_after_translate: task.stop_after_translate === 1,
     filter_fillers: task.filter_fillers === 1,
+    merge_short_sentences: task.merge_short_sentences !== 0,
     tts_mode: task.tts_mode || "controllable_clone",
     translate_provider_id: task.translate_provider_id || "",
     translation_glossary: task.translation_glossary || "auto",
@@ -147,6 +150,15 @@ export const STAGE_FIELDS: Record<string, StageFieldDef[]> = {
         <FilterFillersCheckbox
           checked={config.filter_fillers}
           onChange={(v) => onChange({ filter_fillers: v })}
+        />
+      ),
+    },
+    {
+      keys: ["merge_short_sentences"],
+      render: ({ config, onChange }) => (
+        <MergeShortSentencesCheckbox
+          checked={config.merge_short_sentences}
+          onChange={(v) => onChange({ merge_short_sentences: v })}
         />
       ),
     },

@@ -7,7 +7,7 @@ from backend.app.adapters.game_term_correction import (
 )
 from backend.app.adapters.openai_translate import resolve_game_term_candidates, translate_asr
 from backend.app.adapters.youtube_assets import CAPTION, CAPTION_INFO, Cue, apply_caption_corrections
-from backend.app.glossary import select_glossary
+from backend.app.glossary import GAMES, select_glossary
 from backend.app.sources import get_source_for_task
 
 
@@ -228,6 +228,45 @@ def test_community_aliases_use_the_task_glossary_and_independent_context():
     assert not review
 
 
+def test_all_other_games_expand_community_aliases_with_context():
+    cases = {
+        "chronicon": ("Extract a g r from the rune recipe.", "Greater Rune"),
+        "diablo2": ("I use a c t a on weapon swap.", "Call to Arms"),
+        "diablo3": ("I spend a keystone to open a g r.", "Greater Rift"),
+        "diablo4": ("This sigil starts a n m d.", "Nightmare Dungeon"),
+        "diablo_immortal": ("Legendary gems improve my reso.", "Resonance"),
+        "grim_dawn": ("The Oathkeeper uses e o r.", "Eye of Reckoning"),
+        "hero_siege": ("I need a key to enter the w h.", "Wormhole"),
+        "last_epoch": ("This unique has two l p.", "Legendary Potential"),
+        "poe2": ("I use l s to consume a frenzy charge.", "Lightning Spear"),
+        "slormancer": ("This primordial reaper is my main weapon.", "Primordial Slorm Reaper"),
+        "titan_quest2": ("The warfare mastery makes w w stronger.", "Whirlwind"),
+        "torchlight2": ("My embermage uses p b.", "Prismatic Bolt"),
+        "torchlight_infinite": ("Crafting costs f e.", "Flame Elementium"),
+    }
+    assert set(cases) == set(GAMES) - {"poe1"}
+    for game, (text, target) in cases.items():
+        glossary = select_glossary(game, {})
+        assert all(glossary.term(rule["term"]) for rule in glossary.community_aliases.values()), game
+        rows = _utterances(text)
+        corrections, review = correct_game_terms(rows, glossary)
+        assert [item["term"] for item in corrections] == [target], game
+        assert target in rows[0]["text"], game
+        assert not review, game
+
+
+def test_new_community_aliases_require_context_and_protect_ambiguous_meanings():
+    no_context = _utterances("I'll see you after I try g r.")
+    assert correct_game_terms(no_context, select_glossary("diablo3", {})) == ([], [])
+    assert no_context[0]["text"] == "I'll see you after I try g r."
+
+    combat_rating = _utterances("The Helliquary gear score requirement is c r.")
+    corrections, review = correct_game_terms(combat_rating, select_glossary("diablo_immortal", {}))
+    assert not corrections
+    assert any(item["from"] == "c r" for item in review)
+    assert combat_rating[0]["text"].endswith("is c r.")
+
+
 def test_community_alias_is_idempotent_when_a_full_name_contains_the_alias():
     glossary = select_glossary("poe1", {})
     rows = _utterances("Tornado Shot uses Gilded Secondary for extra projectiles.",
@@ -279,3 +318,93 @@ def test_retranslation_preserves_confirmed_modifiers_and_chinese_names():
     ]
     assert any(item["utterance"] == 1 and item["term"] == "Foulborn Exalted Orb" for item in result["review"])
     assert correct_game_terms(rows, glossary) == ([], [])
+
+
+def test_similar_names_are_retrieved_without_source_list_and_require_model_choice(tmp_path, monkeypatch):
+    monkeypatch.setattr("backend.app.glossary.GLOSSARY_DIR", tmp_path)
+    (tmp_path / "poe1.json").write_text(json.dumps({
+        "terms": {
+            "Zara's Promise": "札拉的承诺", "Veldor's Gift": "维尔多的礼物",
+            "Mercenary's Lot": "佣兵之命", "Red Jewel": "红珠宝",
+        },
+        "fallback_terms": {"Foulborn": "秽生"},
+    }, ensure_ascii=False), encoding="utf-8")
+    glossary = select_glossary("poe1", {})
+    rows = _utterances(
+        "The first slot is an endgame ring.",
+        "Xaraz gives immunity.",
+        "Valborn Velders is the second ring.",
+        "A mercenary took the Red Jewel. The jewel is not used here.",
+    )
+    rows[0].update(start_time=0, end_time=1000)
+    for index, row in enumerate(rows[1:], start=1):
+        row.update(start_time=16000 + index * 1000, end_time=16500 + index * 1000)
+
+    def resolve(cases):
+        by_phrase = {case["from"]: case for case in cases}
+        assert set(by_phrase) >= {"Xaraz", "Valborn", "Velders"}
+        assert "endgame ring" not in by_phrase["Xaraz"]["context"]
+        assert "second ring" in by_phrase["Xaraz"]["context"]
+        assert "mercenary" not in by_phrase
+        assert "Red Jewel" not in by_phrase
+        targets = {"Xaraz": "Zara's Promise", "Valborn": "Foulborn", "Velders": "Veldor's Gift"}
+        return {
+            case["id"]: next(i for i, option in enumerate(case["candidates"]) if option["term"] == targets[phrase])
+            for phrase, case in by_phrase.items() if phrase in targets
+        }
+
+    assert correct_game_terms(rows, glossary) == ([], [])
+    assert correct_game_terms(rows, glossary, resolve=lambda _: {})[0] == []
+    changes, _ = correct_game_terms(rows, glossary, resolve=resolve)
+    assert [item["term"] for item in changes] == ["Zara's Promise", "Foulborn", "Veldor's Gift"]
+    assert rows[2]["text"] == "Foulborn Veldor's Gift is the second ring."
+    assert rows[3]["text"] == "A mercenary took the Red Jewel. The jewel is not used here."
+
+
+def test_similar_reference_requires_a_nearby_glossary_anchor(tmp_path, monkeypatch):
+    monkeypatch.setattr("backend.app.glossary.GLOSSARY_DIR", tmp_path)
+    (tmp_path / "poe1.json").write_text(json.dumps({
+        "terms": {"Unnatural Rhythm": "不破韵律"},
+        "community_aliases": {
+            "natural rhythm": {"term": "Unnatural Rhythm", "context": [["jewel"]], "review_only": True},
+        },
+    }, ensure_ascii=False), encoding="utf-8")
+    glossary = select_glossary("poe1", {})
+    rows = _utterances(
+        "Here is the natural rhythm jewel.",
+        "This natural gives me movement speed.",
+        "This is a natural reaction.",
+    )
+    rows[-1].update(start_time=40000, end_time=41000)
+
+    def resolve(cases):
+        assert {(case["utterance"], case["from"]) for case in cases} == {(1, "natural"), (0, "natural rhythm")}
+        return {case["id"]: 0 for case in cases}
+
+    changes, review = correct_game_terms(rows, glossary, resolve=resolve)
+
+    assert len(changes) == 2
+    assert review == []
+    assert rows[1]["text"] == "This Unnatural Rhythm gives me movement speed."
+    assert rows[2]["text"] == "This is a natural reaction."
+
+
+def test_replica_short_name_is_recalled_without_overriding_a_normal_variant(tmp_path, monkeypatch):
+    monkeypatch.setattr("backend.app.glossary.GLOSSARY_DIR", tmp_path)
+    (tmp_path / "poe1.json").write_text(json.dumps({"terms": {
+        "Replica Dragonfang's Flight": "龙牙之翔【仿品】", "Flaying": "剥皮",
+        "Replica Maata's Teaching": "玛塔之指教【仿品】", "Maata's Teaching": "玛塔之指教",
+    }}, ensure_ascii=False), encoding="utf-8")
+    rows = _utterances("I use the dragon flying flight for the amulet.", "Maata's Teaching is another option.")
+
+    def resolve(cases):
+        assert [(case["from"], case["candidates"][0]["term"]) for case in cases] == [
+            ("dragon flying flight", "Replica Dragonfang's Flight"),
+        ]
+        return {cases[0]["id"]: 0}
+
+    corrections, review = correct_game_terms(rows, select_glossary("poe1", {}), resolve=resolve)
+
+    assert len(corrections) == 1 and not review
+    assert rows[0]["text"] == "I use the Replica Dragonfang's Flight for the amulet."
+    assert rows[1]["text"] == "Maata's Teaching is another option."

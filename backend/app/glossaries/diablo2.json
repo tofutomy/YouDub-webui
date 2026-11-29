@@ -1,5 +1,192 @@
 {
+  "community_aliases": {
+    "Anni": {
+      "context": [
+        [
+          "charm",
+          "uber diablo",
+          "dclone",
+          "inventory"
+        ]
+      ],
+      "term": "Annihilus",
+      "variants": []
+    },
+    "Arach": {
+      "context": [
+        [
+          "belt",
+          "caster",
+          "spiderweb sash",
+          "fcr"
+        ]
+      ],
+      "term": "Arachnid Mesh",
+      "variants": []
+    },
+    "BO": {
+      "context": [
+        [
+          "warcry",
+          "barbarian",
+          "cta",
+          "call to arms",
+          "buff"
+        ]
+      ],
+      "term": "Battle Orders",
+      "variants": [
+        "b o"
+      ]
+    },
+    "BOTD": {
+      "context": [
+        [
+          "runeword",
+          "ethereal",
+          "berserker axe",
+          "vex",
+          "zod"
+        ]
+      ],
+      "term": "Breath of the Dying",
+      "variants": [
+        "b o t d",
+        "ebotd",
+        "e botd"
+      ]
+    },
+    "CTA": {
+      "context": [
+        [
+          "runeword",
+          "swap",
+          "battle orders",
+          "bo",
+          "buff",
+          "ohm"
+        ]
+      ],
+      "term": "Call to Arms",
+      "variants": [
+        "c t a"
+      ]
+    },
+    "DWeb": {
+      "context": [
+        [
+          "wand",
+          "necromancer",
+          "poison nova",
+          "poison resistance",
+          "poison necro"
+        ]
+      ],
+      "term": "Death's Web",
+      "variants": [
+        "d web",
+        "d w e b"
+      ]
+    },
+    "FoH": {
+      "context": [
+        [
+          "paladin",
+          "holy bolt",
+          "sanctuary",
+          "chaos sanctuary"
+        ]
+      ],
+      "term": "Fist of the Heavens",
+      "variants": [
+        "f o h"
+      ]
+    },
+    "Griffon's": {
+      "context": [
+        [
+          "diadem",
+          "lightning resistance",
+          "javelin",
+          "lightning sorceress",
+          "facet"
+        ]
+      ],
+      "term": "Griffon's Eye",
+      "variants": [
+        "griffons"
+      ]
+    },
+    "HOTO": {
+      "context": [
+        [
+          "runeword",
+          "flail",
+          "vex",
+          "caster",
+          "weapon swap"
+        ]
+      ],
+      "term": "Heart of the Oak",
+      "variants": [
+        "h o t o",
+        "hot o",
+        "ho to"
+      ]
+    },
+    "Occy": {
+      "context": [
+        [
+          "sorceress",
+          "orb",
+          "teleport",
+          "swirling crystal"
+        ]
+      ],
+      "term": "The Oculus",
+      "variants": [
+        "the occy"
+      ]
+    },
+    "Shako": {
+      "context": [
+        [
+          "helmet",
+          "unique",
+          "harlequin",
+          "magic find"
+        ]
+      ],
+      "review_only": true,
+      "term": "Harlequin Crest",
+      "variants": []
+    },
+    "SoJ": {
+      "context": [
+        [
+          "ring",
+          "rings",
+          "uber diablo",
+          "dclone",
+          "sell",
+          "sold"
+        ]
+      ],
+      "term": "Stone of Jordan",
+      "variants": [
+        "s o j"
+      ]
+    }
+  },
+  "curated_sources": [
+    "https://us.forums.blizzard.com/en/d2r/t/definition-of-what-people-say-in-forums-updated/150362",
+    "https://news.blizzard.com/en-us/article/23788293/diablo-ii-resurrected-patch-2-4-ladder-now-live",
+    "https://news.blizzard.com/zh-tw/article/23788293/ii-2-4"
+  ],
   "effects": {},
+  "fallback_terms": {
+    "Stone of Jordan": "乔丹之石"
+  },
   "locale": "zh-CN",
   "schema_version": 1,
   "sources": [

@@ -448,6 +448,7 @@ class PipelineRunner:
         self.artifacts.asr_fixed_file = fix_asr_sentences(
             asr_file, session, language=source.asr_language,
             filter_fillers=do_filter,
+            merge_short_sentences=task.get("merge_short_sentences") != 0,
         )
         if source.name == "youtube" and source.asr_language == "en":
             from .adapters.youtube_assets import CAPTION, apply_caption_corrections

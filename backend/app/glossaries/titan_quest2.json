@@ -1,4 +1,56 @@
 {
+  "community_aliases": {
+    "DoT": {
+      "context": [
+        [
+          "ailment",
+          "bleed",
+          "bleeding",
+          "poison",
+          "burn",
+          "burning",
+          "damage"
+        ]
+      ],
+      "term": "Damage over Time",
+      "variants": [
+        "d o t",
+        "dots"
+      ]
+    },
+    "Spin to Win": {
+      "context": [
+        [
+          "warfare",
+          "sweeping strike",
+          "battlemage",
+          "melee"
+        ]
+      ],
+      "review_only": true,
+      "term": "Whirlwind",
+      "variants": []
+    },
+    "WW": {
+      "context": [
+        [
+          "warfare",
+          "sweeping strike",
+          "battlemage",
+          "spinning"
+        ]
+      ],
+      "term": "Whirlwind",
+      "variants": [
+        "w w"
+      ]
+    }
+  },
+  "curated_sources": [
+    "https://steamcommunity.com/app/1154030/discussions/0/591778884098288655/",
+    "https://steamcommunity.com/app/1154030/discussions/0/767437371805383534/",
+    "https://www.reddit.com/r/TitanQuest2/comments/1mf9na9"
+  ],
   "effects": {},
   "locale": "zh-CN",
   "schema_version": 1,

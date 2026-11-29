@@ -9,7 +9,7 @@ from .glossary import GlossaryId, parse_custom_terms
 _CLEAR_ON_NULL = frozenset({"asr_model", "tts_mode", "translate_provider_id", "demucs_model",
                             "translation_glossary", "translation_terms"})
 _EMPTY_TO_NONE = frozenset({"asr_model", "translate_mode", "tts_mode", "translate_provider_id", "demucs_model"})
-_BOOL_TO_INT = frozenset({"add_subtitles", "enhance_dubbing_audio", "validate_translation", "stop_after_translate", "filter_fillers"})
+_BOOL_TO_INT = frozenset({"add_subtitles", "enhance_dubbing_audio", "validate_translation", "stop_after_translate", "filter_fillers", "merge_short_sentences"})
 
 
 class TaskConfig(BaseModel):
@@ -26,6 +26,7 @@ class TaskConfig(BaseModel):
     translation_terms: str | None = Field(default=None, max_length=12000)
     stop_after_translate: bool | None = None
     filter_fillers: bool | None = None
+    merge_short_sentences: bool | None = None
     demucs_model: str | None = None
     demucs_shifts: int | None = None
 
@@ -72,6 +73,7 @@ class TaskConfig(BaseModel):
             translation_terms=task.get("translation_terms"),
             stop_after_translate=bool(task.get("stop_after_translate")),
             filter_fillers=bool(task.get("filter_fillers")),
+            merge_short_sentences=task.get("merge_short_sentences") != 0,
             demucs_model=task.get("demucs_model"),
             demucs_shifts=task.get("demucs_shifts"),
         )

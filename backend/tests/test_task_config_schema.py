@@ -50,6 +50,8 @@ def test_schema_covers_all_task_config_fields_and_dynamic_options(monkeypatch, t
     assert by_id["translation_glossary"]["scope"] == "per_task"
     assert by_id["stop_after_translate"]["scope"] == "manual_only"
     assert by_id["asr_model"]["scope"] == "global"
+    assert schema["defaults"]["merge_short_sentences"] is True
+    assert by_id["merge_short_sentences"]["default"] is True
     assert by_id["separate_mode"]["scope"] == "global"
     assert by_id["tts_mode"]["scope"] == "global"
     tts_values = {opt["value"] for opt in by_id["tts_mode"]["options"]}
@@ -57,6 +59,18 @@ def test_schema_covers_all_task_config_fields_and_dynamic_options(monkeypatch, t
     assert by_id["add_subtitles"]["scope"] == "global"
     assert by_id["enhance_dubbing_audio"]["scope"] == "global"
     assert by_id["enhance_dubbing_audio"]["default"] is True
+
+
+def test_merge_short_sentences_persists_default_and_task_override(monkeypatch, tmp_path):
+    configure_tmp_runtime(monkeypatch, tmp_path)
+    task_id = database.create_task("https://www.youtube.com/watch?v=mergechecks")
+    assert database.get_task(task_id)["merge_short_sentences"] == 1
+
+    client = TestClient(main.app)
+    response = client.patch(f"/api/tasks/{task_id}/config", json={"merge_short_sentences": False})
+    assert response.status_code == 200
+    assert database.get_task(task_id)["merge_short_sentences"] == 0
+    assert TaskConfig.from_task_dict(database.get_task(task_id)).merge_short_sentences is False
 
 
 def test_validate_task_config_endpoint(monkeypatch, tmp_path):
@@ -71,6 +85,7 @@ def test_validate_task_config_endpoint(monkeypatch, tmp_path):
             "demucs_model": "",
             "demucs_shifts": 3,
             "filter_fillers": True,
+            "merge_short_sentences": False,
             "translate_mode": "batch",
             "validate_translation": True,
             "translation_terms": "Divine Orb => 神圣石",
@@ -81,6 +96,7 @@ def test_validate_task_config_endpoint(monkeypatch, tmp_path):
     )
     assert ok.status_code == 200
     assert ok.json()["config"]["demucs_shifts"] == 3
+    assert ok.json()["config"]["merge_short_sentences"] is False
     assert ok.json()["config"]["add_subtitles"] is False
     assert ok.json()["config"]["enhance_dubbing_audio"] is False
 

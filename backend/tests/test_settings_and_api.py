@@ -397,6 +397,28 @@ def test_clear_asr_stage_only_removes_declared_output(monkeypatch, tmp_path):
     assert (session / "media/video_final.mp4").exists()
 
 
+def test_rerun_asr_fix_rebuilds_numbered_audio_and_keeps_asr(monkeypatch, tmp_path):
+    configure_tmp_runtime(monkeypatch, tmp_path)
+    task_id = database.create_task("https://www.youtube.com/watch?v=retryassplit")
+    session = config.WORKFOLDER / "rerun"
+    outputs = ("metadata/asr_fixed.json", "metadata/translation.zh.json", "segments/vocals/0001.wav",
+               "segments/tts/0001.wav", "metadata/timings.json")
+    inputs = ("metadata/asr.json", "metadata/asr.raw.whisper.json")
+    for name in inputs + outputs:
+        (session / name).parent.mkdir(parents=True, exist_ok=True)
+        (session / name).write_bytes(b"cached")
+    database.update_task(task_id, session_path=str(session), status="succeeded")
+    monkeypatch.setattr("backend.app.routers.tasks._ensure_runtime_ready", lambda: None)
+    monkeypatch.setattr("backend.app.routers.tasks.worker.enqueue", lambda task_id: None)
+
+    client = TestClient(main.app)
+    response = client.post(f"/api/tasks/{task_id}/rerun-stage/asr_fix")
+
+    assert response.status_code == 200
+    assert all((session / name).exists() for name in inputs)
+    assert all(not (session / name).exists() for name in outputs)
+
+
 def test_clear_stage_outputs_match_stage_descriptions(monkeypatch, tmp_path):
     configure_tmp_runtime(monkeypatch, tmp_path)
     task_id = database.create_task("https://www.youtube.com/watch?v=clearstages", task_id="clearstages")

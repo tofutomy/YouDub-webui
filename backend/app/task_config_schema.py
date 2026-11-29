@@ -29,6 +29,7 @@ DEFAULT_TASK_CONFIG: dict[str, Any] = {
     "validate_translation": False,
     "stop_after_translate": False,
     "filter_fillers": False,
+    "merge_short_sentences": True,
     "tts_mode": "controllable_clone",
     "translate_provider_id": "",
     "translation_glossary": "auto",
@@ -264,7 +265,19 @@ def build_task_config_schema() -> dict[str, Any]:
                         "en": "Filter filler words & repeated short utterances (um, uh, 嗯, 啊…, short repeated chars are merged)",
                     },
                     "default": False,
-                }
+                },
+                {
+                    "id": "merge_short_sentences",
+                    "key": "merge_short_sentences",
+                    "keys": ["merge_short_sentences"],
+                    "type": "boolean",
+                    "scope": "global",
+                    "label": {
+                        "zh": "合并相邻短句（多人对话建议关闭）",
+                        "en": "Merge adjacent short segments (consider disabling for dialogue)",
+                    },
+                    "default": True,
+                },
             ],
         },
         {

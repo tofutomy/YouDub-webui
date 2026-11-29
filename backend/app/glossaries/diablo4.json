@@ -9,6 +9,163 @@
     "Unique Items": "Unique Item",
     "War Plan": "War Plans"
   },
+  "community_aliases": {
+    "BL": {
+      "context": [
+        [
+          "sorcerer",
+          "sorc",
+          "orbiting",
+          "gravitational",
+          "shock spell"
+        ]
+      ],
+      "term": "Ball Lightning",
+      "variants": [
+        "b l"
+      ]
+    },
+    "FoF": {
+      "context": [
+        [
+          "gloves",
+          "lucky hit",
+          "unique"
+        ]
+      ],
+      "term": "Fists of Fate",
+      "variants": [
+        "f o f"
+      ]
+    },
+    "GA": {
+      "context": [
+        [
+          "affix",
+          "affixes",
+          "gear",
+          "item roll",
+          "greater affix",
+          "star"
+        ]
+      ],
+      "review_only": true,
+      "term": "Greater Affix",
+      "variants": [
+        "g a",
+        "gas"
+      ]
+    },
+    "HotA": {
+      "context": [
+        [
+          "barb",
+          "barbarian",
+          "fury",
+          "overpower",
+          "two handed mace"
+        ]
+      ],
+      "term": "Hammer of the Ancients",
+      "variants": [
+        "h o t a",
+        "ho ta"
+      ]
+    },
+    "MW": {
+      "context": [
+        [
+          "obducite",
+          "temper",
+          "tempering",
+          "rank",
+          "masterwork",
+          "upgrade"
+        ]
+      ],
+      "term": "Masterworking",
+      "variants": [
+        "m w"
+      ]
+    },
+    "NMD": {
+      "context": [
+        [
+          "sigil",
+          "sigils",
+          "dungeon",
+          "glyph",
+          "obducite",
+          "torment"
+        ]
+      ],
+      "term": "Nightmare Dungeon",
+      "variants": [
+        "n m d",
+        "nmds"
+      ]
+    },
+    "Shako": {
+      "context": [
+        [
+          "mythic",
+          "uber",
+          "helm",
+          "helmet",
+          "unique",
+          "duriel"
+        ]
+      ],
+      "term": "Harlequin Crest",
+      "variants": []
+    },
+    "Starless": {
+      "context": [
+        [
+          "ring",
+          "mythic",
+          "resource cost",
+          "primary resource",
+          "uber"
+        ]
+      ],
+      "term": "Ring of Starless Skies",
+      "variants": [
+        "starless skies"
+      ]
+    },
+    "Tyrael's": {
+      "context": [
+        [
+          "chest",
+          "chest armor",
+          "mythic",
+          "unique armor",
+          "resistance"
+        ]
+      ],
+      "term": "Tyrael's Might",
+      "variants": [
+        "tyraels"
+      ]
+    },
+    "WW": {
+      "context": [
+        [
+          "barb",
+          "barbarian",
+          "dust devil",
+          "dust devils",
+          "channeling",
+          "fury"
+        ]
+      ],
+      "term": "Whirlwind",
+      "variants": [
+        "w w"
+      ]
+    }
+  },
   "curated_locale": "优先国服官方简中，部分技能按官方繁中转简体",
   "curated_sources": [
     "https://d4.blizzard.cn/news/24267729/index.html",
@@ -16,7 +173,11 @@
     "https://d4.blizzard.cn/news/24271857/",
     "https://news.blizzard.com/en-us/article/24271857/diablo-iv-patch-notes-3-0",
     "https://d4.blizzard.cn/",
-    "https://news.blizzard.com/zh-tw/article/24196854/iv-2-2"
+    "https://news.blizzard.com/zh-tw/article/24196854/iv-2-2",
+    "https://us.forums.blizzard.com/en/d4/t/wtf-is-up-with-duriel-drop-rate/151830?page=3",
+    "https://us.forums.blizzard.com/en/d4/t/can-frozen-orb-get-a-proper-buff-please/164283",
+    "https://us.forums.blizzard.com/en/d4/t/torment-4-barbs-roll-call/198322?page=5",
+    "https://d4.blizzard.cn/news/20251217/43085_1275686.html"
   ],
   "effects": {
     "(PH) I need a new design! (Ball Lightning)": "施放球状闪电会围绕你制造一个单独的静电场，每有一个激活的闪电球，对静电场内所有敌人造成相当于球状闪电伤害 210-250% 的伤害。只要静电场处于激活状态，你就会处于无束状态。",
@@ -1548,11 +1709,13 @@
     "Barbarian": "野蛮人",
     "Diablo IV": "暗黑破坏神 IV",
     "Druid": "德鲁伊",
+    "Greater Affix": "强效词缀",
     "Helltide": "地狱狂潮",
     "Infernal Hordes": "炼狱魔潮",
     "Lair Boss": "巢穴首领",
     "Legendary Aspect": "传奇威能",
     "Lord of Hatred": "憎恨之王",
+    "Masterworking": "精造",
     "Mephisto": "墨菲斯托",
     "Necromancer": "死灵法师",
     "Nightmare Dungeon": "梦魇地下城",

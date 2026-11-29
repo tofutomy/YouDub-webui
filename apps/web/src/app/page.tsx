@@ -57,6 +57,7 @@ const BOOLEAN_CONFIG_KEYS: (keyof StageConfig)[] = [
   "validate_translation",
   "stop_after_translate",
   "filter_fillers",
+  "merge_short_sentences",
 ]
 
 function isActive(status: string) {

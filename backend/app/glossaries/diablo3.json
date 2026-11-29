@@ -1,5 +1,141 @@
 {
+  "community_aliases": {
+    "CoE": {
+      "context": [
+        [
+          "ring",
+          "elemental cycle",
+          "damage cycle",
+          "rotation",
+          "element cycle"
+        ]
+      ],
+      "term": "Convention of Elements",
+      "variants": [
+        "c o e"
+      ]
+    },
+    "GR": {
+      "context": [
+        [
+          "rift",
+          "keystone",
+          "push",
+          "paragon",
+          "tier",
+          "guardian"
+        ]
+      ],
+      "term": "Greater Rift",
+      "variants": [
+        "g r",
+        "grs"
+      ]
+    },
+    "LoD": {
+      "context": [
+        [
+          "legendary gem",
+          "gem",
+          "rank",
+          "ancient items",
+          "set bonus"
+        ]
+      ],
+      "term": "Legacy of Dreams",
+      "variants": [
+        "l o d"
+      ]
+    },
+    "LoN": {
+      "context": [
+        [
+          "rings",
+          "set bonus",
+          "ancient gear",
+          "ancient items"
+        ]
+      ],
+      "term": "Legacy of Nightmares",
+      "variants": [
+        "l o n"
+      ]
+    },
+    "LotD": {
+      "context": [
+        [
+          "necro",
+          "necromancer",
+          "corpse",
+          "corpses",
+          "cooldown"
+        ]
+      ],
+      "term": "Land of the Dead",
+      "variants": [
+        "l o t d"
+      ]
+    },
+    "RoRG": {
+      "context": [
+        [
+          "ring",
+          "bounty",
+          "cache",
+          "cube",
+          "set bonus",
+          "set pieces"
+        ]
+      ],
+      "term": "Ring of Royal Grandeur",
+      "variants": [
+        "r o r g"
+      ]
+    },
+    "UE": {
+      "context": [
+        [
+          "demon hunter",
+          "multishot",
+          "discipline",
+          "six piece"
+        ]
+      ],
+      "term": "Unhallowed Essence",
+      "variants": [
+        "u e"
+      ]
+    },
+    "WotB": {
+      "context": [
+        [
+          "barbarian",
+          "berserk",
+          "cooldown",
+          "ancients"
+        ]
+      ],
+      "term": "Wrath of the Berserker",
+      "variants": [
+        "w o t b"
+      ]
+    }
+  },
+  "curated_sources": [
+    "https://us.forums.blizzard.com/en/d3/t/wiki-acronyms-the-definitive-list-plus-definitions/175",
+    "https://us.diablo3.blizzard.com/zh-tw/item/ring-of-royal-grandeur-Unique_Ring_107_x1",
+    "https://us.diablo3.blizzard.com/zh-tw/item/legacy-of-dreams-Unique_Gem_023_x1",
+    "https://news.blizzard.com/zh-tw/article/19941042/2-4-0"
+  ],
   "effects": {},
+  "fallback_terms": {
+    "Convention of Elements": "元素嘉年華",
+    "Greater Rift": "大秘境",
+    "Legacy of Dreams": "夢想遺禮",
+    "Legacy of Nightmares": "夢魘者的遺禮",
+    "Ring of Royal Grandeur": "皇家華戒",
+    "Unhallowed Essence": "邪瀆精華"
+  },
   "locale": "zh-TW",
   "schema_version": 1,
   "sources": [

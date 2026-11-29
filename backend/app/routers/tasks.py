@@ -382,6 +382,12 @@ def rerun_stage(task_id: str, stage_name: str) -> dict[str, Any]:
     if stage_name not in STAGE_NAMES:
         raise HTTPException(status_code=422, detail=f"Unknown stage: {stage_name}")
     _ensure_runtime_ready()
+    if stage_name in {"asr", "asr_fix"}:
+        if task["status"] == "queued":
+            raise HTTPException(status_code=409, detail="Cannot rerun an ASR stage of a queued task.")
+        # 翻译和逐句音频以切分序号为缓存键，重切后整条下游需一起重建。
+        for affected in STAGE_NAMES[STAGE_NAMES.index(stage_name):]:
+            _clear_stage_output(task, affected)
     database.reset_stage_for_rerun(task_id, stage_name)
     # 清理残留的 stop event，防止级联重跑时被旧的 stop 请求立即终止
     worker.cleanup_stop(task_id)
@@ -399,6 +405,10 @@ def rerun_single_stage(task_id: str, stage_name: str) -> dict[str, Any]:
     if stage_name not in STAGE_NAMES:
         raise HTTPException(status_code=422, detail=f"Unknown stage: {stage_name}")
     _ensure_runtime_ready()
+    if stage_name in {"asr", "asr_fix"}:
+        if task["status"] == "queued":
+            raise HTTPException(status_code=409, detail="Cannot rerun an ASR stage of a queued task.")
+        _clear_stage_output(task, stage_name)
     database.reset_single_stage_for_rerun(task_id, stage_name)
     # Run in a background thread so the HTTP response returns immediately.
     # Long-running stages (e.g. translate) would otherwise block the event loop.

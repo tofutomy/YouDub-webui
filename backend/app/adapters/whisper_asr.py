@@ -2,14 +2,18 @@ from __future__ import annotations
 
 import gc
 import json
+import logging
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlparse
 
 from pydub import AudioSegment
 
 from ..devices import resolve_device
+from .youtube_assets import Cue, read_session_cues
 
+log = logging.getLogger(__name__)
 _MODEL = None
 
 
@@ -110,6 +114,77 @@ def _convert_segments(segments: list) -> list:
     ]
 
 
+
+def _caption_gap_candidates(audio: AudioSegment, segments: list, cues: list[Cue]) -> list[tuple[int, int]]:
+    # 长时间显示的旧字幕不构成新讲话。只看空档内新出现、有正文的字幕。
+    speech_starts = [
+        cue.start for cue in cues
+        if any(ch.isalnum() for ch in re.sub(r"\[[^\]]*\]|\([^)]*\)", "", cue.text))
+    ]
+    cursor = 0
+    gaps = []
+    boundaries = [(_to_ms(seg["start"]), _to_ms(seg["end"])) for seg in segments]
+    for start, end in [*boundaries, (len(audio), len(audio))]:
+        stop = min(start, len(audio))
+        if stop - cursor >= 8000:
+            for left in range(cursor, stop, 30000):
+                right = min(left + 30000, stop)
+                if any(left <= onset < right for onset in speech_starts) and audio[left:right].dBFS > -50:
+                    gaps.append((left, right))
+        cursor = max(cursor, end)
+    return gaps
+
+
+def _window_gap_candidates(audio: AudioSegment, segments: list) -> list[tuple[int, int]]:
+    from whisper.audio import FRAMES_PER_SECOND, N_FRAMES
+
+    gaps = []
+    for before, after in zip(segments, segments[1:]):
+        seek = before.get("seek")
+        next_seek = after.get("seek")
+        if type(seek) is not int or type(next_seek) is not int or next_seek - seek != N_FRAMES:
+            continue
+        # 无原字幕时仍可用完整解码窗口跳转定位疑似漏段。
+        start = _to_ms(before["end"])
+        stop = min(_to_ms(after["start"]), _to_ms(next_seek / FRAMES_PER_SECOND))
+        if stop - start >= 8000 and audio[start:stop].dBFS > -50:
+            gaps.append((start, stop))
+    return gaps
+
+
+def _recover_window_gaps(model, vocals_file: Path, audio: AudioSegment, segments: list, language: str, *,
+                         cues: list[Cue] | None = None):
+    gaps = _caption_gap_candidates(audio, segments, cues) if cues else _window_gap_candidates(audio, segments)
+    if not gaps:
+        return segments, []
+
+    try:
+        retry = model.transcribe(
+            str(vocals_file), language=language, word_timestamps=True, verbose=None,
+            condition_on_previous_text=False, temperature=0.0,
+            clip_timestamps=[stamp / 1000 for gap in gaps for stamp in gap],
+        )
+    except (RuntimeError, ValueError) as exc:
+        log.warning("Whisper 跳过区间补识别失败，保留原识别结果：%s", exc)
+        return segments, []
+
+    extra, report = [], []
+    for start, stop in gaps:
+        recovered = [
+            seg for seg in retry.get("segments", ())
+            if start <= _to_ms(seg["start"]) < _to_ms(seg["end"]) <= stop
+            and seg.get("text", "").strip()
+            and seg.get("avg_logprob", float("-inf")) >= -0.6
+            and seg.get("no_speech_prob", 1.0) <= 0.5
+        ]
+        if sum(len(seg.get("words") or ()) for seg in recovered) >= 4:
+            extra.extend(recovered)
+            report.append({"start_time": start, "end_time": stop, "added_segments": len(recovered)})
+    if not extra:
+        return segments, []
+    return sorted([*segments, *extra], key=lambda seg: seg["start"]), report
+
+
 def recognize_speech(vocals_file: Path, session: Path, language: str) -> Path:
     metadata_dir = session / "metadata"
     metadata_dir.mkdir(parents=True, exist_ok=True)
@@ -125,17 +200,23 @@ def recognize_speech(vocals_file: Path, session: Path, language: str) -> Path:
         verbose=False,
     )
 
-    utterances = _convert_segments(result.get("segments", []))
-    if not utterances:
+    # 保存首次解码的原生数据，便于和补识别、分句后的产物对照。
+    (metadata_dir / "asr.raw.whisper.json").write_text(
+        json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8",
+    )
+    segments = result.get("segments") or []
+    if not segments:
         raise RuntimeError("Whisper did not return any segments.")
 
-    duration_ms = len(AudioSegment.from_file(vocals_file))
+    audio = AudioSegment.from_file(vocals_file)
+    cues = read_session_cues(session) if language == "en" else []
+    segments, recovery = _recover_window_gaps(model, vocals_file, audio, segments, language, cues=cues)
+    text = "".join(seg["text"] for seg in segments) if recovery else (result.get("text") or "")
     payload = {
-        "audio_info": {"duration": duration_ms},
-        "result": {
-            "text": (result.get("text") or "").strip(),
-            "utterances": utterances,
-        },
+        "audio_info": {"duration": len(audio)},
+        "result": {"text": text.strip(), "utterances": _convert_segments(segments)},
     }
+    if recovery:
+        payload["whisper_gap_recovery"] = recovery
     output_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return output_file

@@ -87,6 +87,7 @@ export type Task = {
   translation_terms: string | null
   stop_after_translate: number | null
   filter_fillers: number | null
+  merge_short_sentences: number | null
   demucs_model: string | null
   demucs_shifts: number | null
 }
@@ -146,6 +147,7 @@ export type StageConfig = {
   translation_terms: string
   stop_after_translate: boolean
   filter_fillers: boolean
+  merge_short_sentences: boolean
   demucs_model: string
   demucs_shifts: number
 }

@@ -1,4 +1,175 @@
 {
+  "community_aliases": {
+    "AAR": {
+      "context": [
+        [
+          "arcanist",
+          "aether",
+          "channel",
+          "channeling",
+          "pulsing shard"
+        ]
+      ],
+      "term": "Albrecht's Aether Ray",
+      "variants": [
+        "a a r",
+        "aether ray"
+      ]
+    },
+    "ABB": {
+      "context": [
+        [
+          "nightblade",
+          "lethal assault",
+          "cold damage",
+          "dual wield"
+        ]
+      ],
+      "term": "Amarasta's Blade Burst",
+      "variants": [
+        "a b b",
+        "blade burst"
+      ]
+    },
+    "BWC": {
+      "context": [
+        [
+          "demolitionist",
+          "burn",
+          "fire damage",
+          "cocktail"
+        ]
+      ],
+      "term": "Blackwater Cocktail",
+      "variants": [
+        "b w c"
+      ]
+    },
+    "DA": {
+      "context": [
+        [
+          "defense",
+          "chance to be hit",
+          "crit",
+          "offensive ability",
+          "armor"
+        ]
+      ],
+      "term": "Defensive Ability",
+      "variants": [
+        "d a"
+      ]
+    },
+    "DEE": {
+      "context": [
+        [
+          "occultist",
+          "poison",
+          "acid",
+          "focused gaze"
+        ]
+      ],
+      "term": "Dreeg's Evil Eye",
+      "variants": [
+        "d e e",
+        "dreegs evil eye"
+      ]
+    },
+    "EoR": {
+      "context": [
+        [
+          "oathkeeper",
+          "spin",
+          "channel",
+          "soulfire",
+          "cyclone"
+        ]
+      ],
+      "term": "Eye of Reckoning",
+      "variants": [
+        "e o r"
+      ]
+    },
+    "OA": {
+      "context": [
+        [
+          "offense",
+          "hit chance",
+          "crit",
+          "defensive ability",
+          "accuracy"
+        ]
+      ],
+      "term": "Offensive Ability",
+      "variants": [
+        "o a"
+      ]
+    },
+    "PRM": {
+      "context": [
+        [
+          "arcanist",
+          "replicating",
+          "missile",
+          "proliferation"
+        ]
+      ],
+      "term": "Panetti's Replicating Missile",
+      "variants": [
+        "p r m",
+        "panettis"
+      ]
+    },
+    "RR": {
+      "context": [
+        [
+          "resistance",
+          "resistances",
+          "resist",
+          "shred",
+          "stacking",
+          "vulnerability"
+        ]
+      ],
+      "term": "Resistance Reduction",
+      "variants": [
+        "r r"
+      ]
+    },
+    "SR": {
+      "context": [
+        [
+          "shard",
+          "shards",
+          "waystone",
+          "merit",
+          "timer",
+          "clear"
+        ]
+      ],
+      "term": "Shattered Realm",
+      "variants": [
+        "s r"
+      ]
+    },
+    "WoP": {
+      "context": [
+        [
+          "inquisitor",
+          "word of agony",
+          "death sentence",
+          "aura"
+        ]
+      ],
+      "term": "Word of Pain",
+      "variants": [
+        "w o p"
+      ]
+    }
+  },
+  "curated_sources": [
+    "https://forums.crateentertainment.com/t/gd-acronym-and-abbreviation-list/29433"
+  ],
   "effects": {
     "# Acid Damage": "# 酸性伤害",
     "# Aether Damage": "# 虚化伤害",
@@ -73,6 +244,12 @@
     "for # Seconds": "持续 # 秒",
     "over # Seconds": "持续 # 秒",
     "over #-# Seconds": "持续 #-# 秒"
+  },
+  "fallback_terms": {
+    "Defensive Ability": "防御能力",
+    "Offensive Ability": "攻击能力",
+    "Resistance Reduction": "抗性降低",
+    "Shattered Realm": "碎裂之境"
   },
   "locale": "zh-CN",
   "schema_version": 1,

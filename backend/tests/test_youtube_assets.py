@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 from backend.app.adapters.youtube_assets import CAPTION, CAPTION_INFO, COVER, apply_caption_corrections, download_youtube_assets
 from backend.app.glossary import select_glossary
-from backend.app.adapters.youtube_assets import read_cues, correct_terms
+from backend.app.adapters.youtube_assets import Cue, read_cues, correct_terms
 
 
 MANUAL = b"""WEBVTT
@@ -68,3 +68,36 @@ def test_rolling_native_caption_corrects_game_term_without_changing_timing(tmp_p
 
     other_game = select_glossary("none", {})
     assert not correct_terms([utterance], read_cues(ROLLING, automatic=True), automatic=True, glossary=other_game)
+
+
+def test_caption_confirms_author_and_stitches_a_misheard_term_across_cues():
+    caption = (
+        "WEBVTT\n\n00:00:07.700 --> 00:00:08.990\n \n"
+        "&gt;&gt; Hi,<00:00:07.800><c> this is Zizaran here with another</c>\n\n"
+        "00:01:19.000 --> 00:01:20.700\nSo I use firestorm and Ball\n\n"
+        "00:01:20.700 --> 00:01:22.190\nSo I use firestorm and Ball\n"
+        "Lightning<00:01:21.000><c> of Static,</c>\n\n"
+        "00:01:22.190 --> 00:01:24.790\nLightning of Static,\num and then tornado is third.\n"
+    )
+    utterances = [
+        {"start_time": 7200, "end_time": 11000, "text": "Hi, Suzerain here with another video."},
+        {"start_time": 79000, "end_time": 84000,
+         "text": "So I use firestorm and wall lightning of study, and then tornado is third."},
+    ]
+    glossary = select_glossary("poe1", {})
+    cues = read_cues(caption, automatic=True)
+    edits = correct_terms(utterances, cues, automatic=True, glossary=glossary, authors=("Zizaran",))
+
+    assert cues[0].text.startswith(">> Hi, this is Zizaran")
+    assert utterances[0]["text"] == "Hi, Zizaran here with another video."
+    assert utterances[1]["text"] == "So I use firestorm and Ball Lightning of Static, and then tornado is third."
+    assert edits[1]["observed_term"] == "wall lightning of study"
+
+
+def test_caption_preserves_a_different_valid_term_and_meaning_changes():
+    source = "Now I use Storm Burst in the build; it will not work at 5 stacks."
+    target = "Now I use Storm Brand in the build; it will now work at 6 stacks."
+    utterance = {"start_time": 0, "end_time": 4700, "text": source}
+    glossary = select_glossary("poe1", {})
+    assert correct_terms([utterance], [Cue(0, 4700, target)], automatic=False, glossary=glossary) == []
+    assert utterance["text"] == source

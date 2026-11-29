@@ -34,7 +34,7 @@ STAGES: tuple[StageSpec, ...] = (
     StageSpec(
         "asr_fix",
         "Split sentences",
-        outputs=("metadata/asr_fixed.json",),
+        outputs=("metadata/asr_fixed.json", "metadata/game_selection.json", "metadata/game_preprocess.json"),
     ),
     StageSpec(
         "translate",

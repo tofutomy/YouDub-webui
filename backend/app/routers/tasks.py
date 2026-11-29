@@ -69,6 +69,20 @@ def _require_task(task_id: str) -> dict[str, Any]:
     task = database.get_task(task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found.")
+    task["glossary_selection"] = None
+    if task.get("session_path") and task.get("target_language") in (None, "", "zh"):
+        from ..game_selection import read_game_decision
+        from ..glossary import GLOSSARY_LABELS
+
+        decision = read_game_decision(Path(task["session_path"]))
+        if decision:
+            game = decision["game_id"]
+            task["glossary_selection"] = {
+                "game_id": game,
+                "label": GLOSSARY_LABELS.get(game, ""),
+                "source": decision.get("source"),
+                "confidence": decision.get("confidence"),
+            }
     return task
 
 

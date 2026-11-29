@@ -450,13 +450,35 @@ class PipelineRunner:
             filter_fillers=do_filter,
             merge_short_sentences=task.get("merge_short_sentences") != 0,
         )
+        glossary_id = task.get("translation_glossary")
+        if source.target_language == "zh":
+            from .adapters.openai_translate import _read_meta, review_task_game
+            from .adapters.youtube_assets import _save
+            from .game_selection import DECISION_FILE, SUMMARY_FILE, read_game_decision
+
+            decision = read_game_decision(session)
+            if not decision or (glossary_id not in (None, "", "auto") and glossary_id != decision["game_id"]):
+                meta = _read_meta(session)
+                if not meta.get("title") and task.get("title"):
+                    meta["title"] = task["title"]
+                data = _json.loads(self.artifacts.asr_fixed_file.read_text(encoding="utf-8"))
+                settings = database.get_translate_provider_settings(task.get("translate_provider_id"))
+                decision, pre = review_task_game(data, meta, source, settings, glossary_id)
+                review_summary = session / "metadata" / SUMMARY_FILE
+                if pre and pre.summary.strip():
+                    _save(review_summary, pre.model_dump_json(indent=2).encode("utf-8"))
+                else:
+                    review_summary.unlink(missing_ok=True)
+                _save(session / "metadata" / DECISION_FILE, _json.dumps(decision, ensure_ascii=False, indent=2).encode("utf-8"))
+            glossary_id = decision["game_id"]
+            self.stage_message("asr_fix", f"已选择词表 {glossary_id}（{decision.get('source', 'rules')}，{decision.get('confidence', 'low')}）")
         if source.name == "youtube" and source.asr_language == "en":
             from .adapters.youtube_assets import CAPTION, apply_caption_corrections
 
             if (session / CAPTION).is_file():
                 corrected = apply_caption_corrections(
                     self.artifacts.asr_fixed_file, session,
-                    task.get("translation_glossary"), task.get("translation_terms") or "",
+                    glossary_id, task.get("translation_terms") or "",
                 )
                 self.stage_message("asr_fix", f"原版英文字幕校对了 {corrected} 个转录词")
         if source.asr_language == "en" and source.target_language == "zh":
@@ -469,7 +491,7 @@ class PipelineRunner:
 
             corrected, review = apply_game_term_corrections(
                 self.artifacts.asr_fixed_file, session,
-                task.get("translation_glossary"), task.get("translation_terms") or "",
+                glossary_id, task.get("translation_terms") or "",
                 title=task.get("title") or "", use_captions=source.name == "youtube", resolve=resolve_terms,
             )
             if corrected or review:

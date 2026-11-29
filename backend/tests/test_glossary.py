@@ -11,7 +11,7 @@ from backend.app.task_config import TaskConfig
 
 def test_game_selection_and_term_precedence():
     assert detect_glossary({"title": "POE2 Bloodmage build"}) == "poe2"
-    assert detect_glossary({"title": "PoE 1 and PoE 2 comparison"}) == "none"
+    assert detect_glossary({"title": "PoE 1 and PoE 2 comparison"}) == "poe1"
     assert detect_glossary({"title": "New build", "description": "Last Epoch guide"}) == "last_epoch"
     for game in ("poe1", "poe2", "last_epoch", "diablo4"):
         assert glossary_prompt(game, {}, ["Divine Orb, Radiant Lance or Nightmare Dungeons"])[1]

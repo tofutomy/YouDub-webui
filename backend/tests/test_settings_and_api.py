@@ -397,6 +397,28 @@ def test_clear_asr_stage_only_removes_declared_output(monkeypatch, tmp_path):
     assert (session / "media/video_final.mp4").exists()
 
 
+def test_task_detail_reports_used_glossary_independently_of_current_config(monkeypatch, tmp_path):
+    configure_tmp_runtime(monkeypatch, tmp_path)
+    task_id = database.create_task("https://www.youtube.com/watch?v=glossaryuse", translation_glossary="poe2")
+    session = config.WORKFOLDER / "selected-glossary"
+    metadata = session / "metadata"
+    metadata.mkdir(parents=True)
+    database.update_task(task_id, session_path=str(session))
+    client = TestClient(main.app)
+
+    assert client.get(f"/api/tasks/{task_id}").json()["glossary_selection"] is None
+    (metadata / "game_selection.json").write_text(
+        '{"game_id":"poe1","source":"model","confidence":"low"}', encoding="utf-8",
+    )
+    task = client.get(f"/api/tasks/{task_id}").json()
+
+    assert task["translation_glossary"] == "poe2"
+    assert task["glossary_selection"] == {
+        "game_id": "poe1", "label": "Path of Exile 1 / 流放之路 1",
+        "source": "model", "confidence": "low",
+    }
+
+
 def test_rerun_asr_fix_rebuilds_numbered_audio_and_keeps_asr(monkeypatch, tmp_path):
     configure_tmp_runtime(monkeypatch, tmp_path)
     task_id = database.create_task("https://www.youtube.com/watch?v=retryassplit")

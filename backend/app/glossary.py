@@ -115,17 +115,10 @@ def parse_custom_terms(value: str) -> dict[str, tuple[str, str]]:
 
 
 def detect_glossary(metadata: Mapping) -> str:
-    title = str(metadata.get("title") or "")
-    description = str(metadata.get("description") or "")[:3000]
-    for text in (title, description):
-        matches = [game for game, pattern in GAMES.items() if re.search(pattern, text, re.I)]
-        if "poe2" in matches and "poe1" in matches:
-            poe2 = re.sub(GAMES["poe2"], " ", text, flags=re.I)
-            if not re.search(GAMES["poe1"], poe2, re.I):
-                matches.remove("poe1")
-        if matches:
-            return matches[0] if len(matches) == 1 else "none"
-    return "none"
+    from .game_selection import rank_games
+
+    ranked = rank_games(metadata)
+    return ranked[0][0] if ranked else "none"
 
 
 def _file_stamp(path: Path) -> tuple[int, int] | None:

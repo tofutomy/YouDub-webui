@@ -110,6 +110,46 @@ def test_translate_asr_passes_meta_and_full_text_to_preprocess(tmp_path, monkeyp
     assert seen[0]["meta"] == {"title": "T", "uploader": "U", "description": "D"}
 
 
+def test_translate_reuses_game_review_preprocess_and_final_glossary(tmp_path, monkeypatch):
+    metadata = tmp_path / "metadata"
+    metadata.mkdir()
+    asr_file = metadata / "asr_fixed.json"
+    _write_asr(asr_file, 2)
+    (metadata / "ytdlp_info.json").write_text('{"title":"PoE 2 vs PoE 1"}', encoding="utf-8")
+    (metadata / "game_selection.json").write_text('{"game_id":"poe2","source":"model"}', encoding="utf-8")
+    (metadata / "game_preprocess.json").write_text(
+        PreprocessResponse(summary="已复核", game_id="poe2",
+                           hotwords=[HotwordItem(src="Lightning Spear", dst="任意错译")]).model_dump_json(),
+        encoding="utf-8",
+    )
+    calls = _stub_preprocess(monkeypatch)
+    batches = _stub_translate_batch(monkeypatch, lambda text: text)
+
+    openai_translate.translate_asr(asr_file, tmp_path, _settings(), YT_SOURCE)
+
+    assert not calls
+    assert batches[0]["meta"]["_glossary_context"].selected == "poe2"
+    assert batches[0]["pre"].hotwords[0].dst == "闪电战矛"
+
+
+def test_translation_persists_manual_glossary_used_by_a_new_translation(tmp_path, monkeypatch):
+    metadata = tmp_path / "metadata"
+    metadata.mkdir()
+    asr_file = metadata / "asr_fixed.json"
+    _write_asr(asr_file, 1)
+    decision = metadata / "game_selection.json"
+    decision.write_text('{"game_id":"poe1","source":"model"}', encoding="utf-8")
+    _stub_preprocess(monkeypatch)
+    _stub_translate_batch(monkeypatch, lambda text: text)
+
+    openai_translate.translate_asr(asr_file, tmp_path, {**_settings(), "translation_glossary": "poe2"}, YT_SOURCE)
+    assert json.loads(decision.read_text(encoding="utf-8"))["game_id"] == "poe2"
+    assert json.loads(decision.read_text(encoding="utf-8"))["source"] == "manual"
+
+    openai_translate.translate_asr(asr_file, tmp_path, {**_settings(), "translation_glossary": "poe1"}, YT_SOURCE)
+    assert json.loads(decision.read_text(encoding="utf-8"))["game_id"] == "poe2"
+
+
 def test_translate_asr_invokes_translate_batch_with_all_texts_at_once(tmp_path, monkeypatch):
     metadata = tmp_path / "metadata"
     metadata.mkdir()
@@ -437,3 +477,69 @@ def test_translate_asr_without_validation(tmp_path, monkeypatch):
     openai_translate.translate_asr(asr_file, tmp_path, _settings(), YT_SOURCE)
     assert "validate" not in call_log
     assert not (metadata / "validation.json").exists()
+
+
+def test_preprocess_response_parses_and_normalizes_chapters():
+    # 标准格式
+    parsed = PreprocessResponse.model_validate({
+        "summary": "整体摘要",
+        "chapters": [
+            {"time": "00:00", "title": "开场：职业介绍"},
+            {"time": "01:30", "title": "技能连招演示"},
+        ],
+        "hotwords": [],
+        "corrections": [],
+    })
+    assert [(c.time, c.title) for c in parsed.chapters] == [
+        ("00:00", "开场：职业介绍"),
+        ("01:30", "技能连招演示"),
+    ]
+
+    # 兼容别名与字符串数组，且忽略残缺条目
+    normalized = PreprocessResponse.model_validate({
+        "summary": "整体摘要",
+        "chapters": [
+            {"start_time": "0:00", "name": "开场"},
+            "02:15 - 核心机制讲解",
+            {"time": "", "title": "无效空时间"},
+            "无时间戳文本",
+        ],
+    })
+    assert [(c.time, c.title) for c in normalized.chapters] == [
+        ("0:00", "开场"),
+        ("02:15", "核心机制讲解"),
+    ]
+
+    # 旧版 preprocess.json 没有 chapters 字段时保持向后兼容
+    legacy = PreprocessResponse.model_validate({"summary": "旧版摘要"})
+    assert legacy.chapters == []
+
+
+def test_translate_asr_persists_preprocess_chapters(tmp_path, monkeypatch):
+    metadata = tmp_path / "metadata"
+    metadata.mkdir()
+    asr_file = metadata / "asr.json"
+    _write_asr(asr_file, 2)
+
+    monkeypatch.setattr(openai_translate, "_client", lambda *a, **kw: object())
+    monkeypatch.setattr(
+        openai_translate,
+        "_call_json",
+        lambda *a, **kw: {
+            "summary": "全局概括\n\n[0:00:00-0:01:00] 开场：介绍主题。",
+            "chapters": [
+                {"time": "00:00", "title": "开场"},
+                {"time": "01:00", "title": "核心玩法"},
+            ],
+            "hotwords": [],
+            "corrections": [],
+        },
+    )
+    _stub_translate_batch(monkeypatch, lambda t: f"zh:{t}")
+
+    openai_translate.translate_asr(asr_file, tmp_path, _settings(), YT_SOURCE)
+    saved = json.loads((metadata / "preprocess.json").read_text(encoding="utf-8"))
+    assert saved["chapters"] == [
+        {"time": "00:00", "title": "开场"},
+        {"time": "01:00", "title": "核心玩法"},
+    ]

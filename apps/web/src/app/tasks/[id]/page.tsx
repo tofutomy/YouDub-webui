@@ -97,6 +97,8 @@ export default function TaskDetailPage({ params }: { params: Promise<{ id: strin
   const router = useRouter()
   const { stageLabel, statusLabel, t } = useI18n()
   const { task, log, error, setTask, setLog } = useTaskPolling(id)
+  const glossarySelection = task?.glossary_selection
+  const glossarySources = { manual: t.task.glossaryManual, model: t.task.glossaryModel, rules: t.task.glossaryRules }
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState("")
@@ -346,6 +348,30 @@ export default function TaskDetailPage({ params }: { params: Promise<{ id: strin
                     <dd className="break-words font-medium">{task.title}</dd>
                   </>
                 ) : null}
+                {(!task.target_language || task.target_language === "zh") && (
+                  <>
+                    <dt className="text-muted-foreground">{t.task.selectedGlossary}</dt>
+                    <dd className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span className="font-semibold">
+                        {glossarySelection
+                          ? glossarySelection.game_id === "none"
+                            ? t.task.glossaryDisabled
+                            : glossarySelection.label || glossarySelection.game_id
+                          : task.stages.some((stage) => stage.name === "asr_fix" && stage.status === "succeeded")
+                            ? t.task.glossaryUnrecorded
+                            : t.task.glossaryPending}
+                      </span>
+                      {glossarySelection?.source && (
+                        <span className="text-xs text-muted-foreground">{glossarySources[glossarySelection.source]}</span>
+                      )}
+                      {glossarySelection?.game_id !== "none" && glossarySelection?.confidence === "low" && (
+                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-900">
+                          {t.task.glossaryLowConfidence}
+                        </span>
+                      )}
+                    </dd>
+                  </>
+                )}
                 <dt className="text-muted-foreground">URL</dt>
                 <dd className="break-all">
                   <a href={task.url} target="_blank" rel="noreferrer" className="text-[#00aeec] hover:underline">

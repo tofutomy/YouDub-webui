@@ -43,16 +43,30 @@ class CorrectionItem(BaseModel):
     correct: str
 
 
+class ChapterItem(BaseModel):
+    """预处理生成的单条视频章节。"""
+
+    time: str
+    title: str
+
+
 class PreprocessResponse(BaseModel):
     summary: str = ""
+    chapters: list[ChapterItem] = Field(default_factory=list)
     hotwords: list[HotwordItem] = Field(default_factory=list)
     corrections: list[CorrectionItem] = Field(default_factory=list)
+    game_id: str | None = None
+    game_evidence: list[str] = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod
-    def _normalize_corrections(cls, data: Any) -> Any:
-        """模型可能把 corrections 的 'correct' 错写成 'dst'，自动修正。"""
-        if isinstance(data, dict) and isinstance(data.get("corrections"), list):
+    def _normalize_fields(cls, data: Any) -> Any:
+        """兼容模型可能返回的常见字段别名，并清洗异常章节条目。"""
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        # 模型可能把 corrections 的 'correct' 错写成 'dst'，自动修正
+        if isinstance(data.get("corrections"), list):
             fixed = []
             for item in data["corrections"]:
                 if isinstance(item, dict) and "wrong" in item:
@@ -61,6 +75,43 @@ class PreprocessResponse(BaseModel):
                     item = {k: v for k, v in item.items() if k in ("wrong", "correct")}
                 fixed.append(item)
             data["corrections"] = fixed
+        # 清洗并归一化章节列表，忽略格式残缺的条目避免导致整个预处理校验失败
+        raw_chapters = data.get("chapters")
+        if raw_chapters is None:
+            data.pop("chapters", None)
+        elif isinstance(raw_chapters, list):
+            cleaned_chapters: list[dict[str, str]] = []
+            for item in raw_chapters:
+                if isinstance(item, dict):
+                    raw_time = (
+                        item.get("time")
+                        or item.get("start_time")
+                        or item.get("start")
+                        or item.get("timestamp")
+                        or ""
+                    )
+                    raw_title = (
+                        item.get("title")
+                        or item.get("name")
+                        or item.get("content")
+                        or item.get("label")
+                        or ""
+                    )
+                    time_str = str(raw_time).strip()
+                    title_str = re.sub(r"\s+", " ", str(raw_title)).strip()
+                    if time_str and title_str:
+                        cleaned_chapters.append({"time": time_str, "title": title_str})
+                elif isinstance(item, str):
+                    # 兼容模型直接返回 "00:00 标题" 字符串数组的情况
+                    m = re.match(r"^\s*\[?(\d{1,2}[:：]\d{2}(?:[:：]\d{2})?)\]?\s*[-–—:：|]?\s*(.+?)\s*$", item)
+                    if m:
+                        time_str = m.group(1).replace("：", ":")
+                        title_str = re.sub(r"\s+", " ", m.group(2)).strip()
+                        if title_str:
+                            cleaned_chapters.append({"time": time_str, "title": title_str})
+            data["chapters"] = cleaned_chapters
+        else:
+            data["chapters"] = []
         return data
 
 
@@ -231,8 +282,17 @@ def preprocess(
     api_key: str,
     model: str,
     session_id: str = "",
+    game_options: list[tuple[str, int]] | None = None,
 ) -> PreprocessResponse:
-    user = PREPROCESS_PROMPT.format(
+    template = PREPROCESS_PROMPT
+    if game_options is not None:
+        from ..game_selection import game_review_prompt
+
+        template = template.replace(
+            "输出的 JSON 只能有四个顶层字段：summary、chapters、hotwords、corrections。",
+            "输出的 JSON 只能有六个顶层字段：summary、chapters、hotwords、corrections、game_id、game_evidence。",
+        ).replace("# 视频元信息", game_review_prompt(game_options) + "\n# 视频元信息")
+    user = template.format(
         src_language_name=source.asr_language_name,
         dst_language_name=source.target_language_name,
         full_text=full_text,
@@ -254,6 +314,27 @@ def preprocess(
             log.warning("preprocess attempt %d failed: %s", attempt + 1, exc)
     log.error("preprocess gave up, returning empty: %s", last_error)
     return PreprocessResponse()
+
+
+def review_task_game(data: dict, meta: dict, source: SourceConfig, settings: dict, configured: str | None,
+                     *, force_review: bool = False):
+    from ..game_selection import build_game_decision, rank_games, review_needed
+    from ..glossary import GAMES
+
+    if configured in GAMES or configured == "none":
+        return build_game_decision(configured, [], ""), None
+    texts = [row["text"].strip() for row in data["result"]["utterances"]]
+    transcript = "\n".join(texts)
+    ranked = rank_games(meta, transcript)
+    pre = None
+    if force_review or review_needed(ranked):
+        api = {key: settings.get(key, "") for key in API_SETTING_KEYS}
+        if api.get("model") and api.get("base_url"):
+            try:
+                pre = preprocess(_full_text(data, texts), meta, source, **api, game_options=ranked)
+            except Exception as exc:
+                log.warning("游戏词表复核失败，使用规则候选：%s", type(exc).__name__)
+    return build_game_decision(configured, ranked, transcript, pre), pre
 
 
 def _segment_glossary(meta: dict[str, Any], texts: list[str]) -> str:
@@ -898,10 +979,13 @@ def translate_asr(
     meta.pop("_glossary_context", None)
     if not meta.get("title") and settings.get("glossary_title"):
         meta["title"] = settings["glossary_title"]
+    from ..game_selection import DECISION_FILE, SUMMARY_FILE, read_game_decision
+
     terms = settings.get("translation_terms", "")
-    glossary = select_glossary(
-        settings.get("translation_glossary"), meta, terms, target_language=source.target_language,
-    )
+    configured_game = settings.get("translation_glossary") or "auto"
+    decision = read_game_decision(session)
+    selected_game = decision.get("game_id", "auto") if configured_game == "auto" else configured_game
+    glossary = select_glossary(selected_game, meta, terms, target_language=source.target_language)
     from .game_term_correction import confirmed_spellings, confirmed_terms, read_session_cues, reconcile_game_term_translations
 
     accepted_terms = confirmed_terms(data, texts, glossary)
@@ -926,8 +1010,21 @@ def translate_asr(
         api["session_id"] = str(uuid5(NAMESPACE_URL, f"youdub:{session.resolve()}:{source.target_language}"))
     pre_file = session / "metadata" / "preprocess.json"
 
-    # Load cached preprocess output if available
-    if pre_file.exists():
+    # 切分阶段已经完成的全文复核可直接复用，选词表时只做一次预处理请求。
+    early_pre = session / "metadata" / SUMMARY_FILE
+    reused = None
+    if decision.get("game_id") == selected_game and early_pre.is_file():
+        try:
+            reused = PreprocessResponse.model_validate_json(early_pre.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            log.warning("无法读取词表复核的预处理缓存")
+    if reused and reused.summary.strip():
+        pre = reused
+        for word in pre.hotwords:
+            if term := glossary.term(word.src):
+                word.dst = term[1]
+        pre_file.write_text(json.dumps(pre.model_dump(), ensure_ascii=False, indent=2), encoding="utf-8")
+    elif pre_file.exists():
         try:
             pre = PreprocessResponse.model_validate_json(pre_file.read_text(encoding="utf-8"))
             log.info("preprocess loaded from cache: %s", pre_file.name)
@@ -1016,6 +1113,19 @@ def translate_asr(
             utterances, texts, dst_list, glossary, accepted_terms, pre.hotwords, observed=observed, cues=cues,
         )
         _write_translation(output_file, texts, dst_list, utterances, source, term_report=term_report)
+        if source.target_language == "zh" and (
+            decision.get("game_id") != glossary.selected
+            or (configured_game != "auto" and decision.get("source") != "manual")
+        ):
+            from .youtube_assets import _save
+
+            # 单独重翻时也记录真正使用的词表，旧译文复用时保留已有记录。
+            manual = configured_game != "auto"
+            actual = {"game_id": glossary.selected, "source": "manual" if manual else "rules",
+                      "confidence": "high" if manual else "low", "candidates": [], "evidence": []}
+            if decision.get("game_id") != glossary.selected:
+                early_pre.unlink(missing_ok=True)
+            _save(session / "metadata" / DECISION_FILE, json.dumps(actual, ensure_ascii=False, indent=2).encode("utf-8"))
         checkpoint_file.unlink(missing_ok=True)
         log.info("translation saved to %s (%d sentences)", output_file.name, len(texts))
     else:

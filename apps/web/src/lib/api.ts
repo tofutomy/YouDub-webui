@@ -84,6 +84,12 @@ export type Task = {
   tts_mode: string | null
   translate_provider_id: string | null
   translation_glossary: string | null
+  glossary_selection?: {
+    game_id: string
+    label: string
+    source: "manual" | "model" | "rules" | null
+    confidence: "high" | "low" | null
+  } | null
   translation_terms: string | null
   stop_after_translate: number | null
   filter_fillers: number | null

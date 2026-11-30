@@ -80,6 +80,9 @@ def read_cues(text: str, *, automatic: bool = False) -> list[Cue]:
         if end <= start or not _WORD.search(cleaned):
             continue
         if cues and cues[-1].text.casefold() == cleaned.casefold() and start <= cues[-1].end + 150:
+            # 重复的声音标签仍覆盖当前区间，例如贯穿开场的多段音乐字幕。
+            if cleaned.startswith("[") and cleaned.endswith("]"):
+                cues[-1] = Cue(cues[-1].start, max(cues[-1].end, end), cues[-1].text)
             continue
         cues.append(Cue(start, end, cleaned))
     return sorted(cues, key=lambda cue: cue.start)

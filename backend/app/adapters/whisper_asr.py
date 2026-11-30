@@ -8,9 +8,11 @@ import re
 from pathlib import Path
 from urllib.parse import urlparse
 
+import numpy as np
 from pydub import AudioSegment
 
 from ..devices import resolve_device
+from . import whisper_caption_recovery
 from .youtube_assets import Cue, read_session_cues
 
 log = logging.getLogger(__name__)
@@ -152,9 +154,41 @@ def _window_gap_candidates(audio: AudioSegment, segments: list) -> list[tuple[in
     return gaps
 
 
+def _uncovered_voice(vocals_file: Path, audio: AudioSegment, segments: list,
+                     known_gaps: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    # 缺字幕时，用语音活动检测找持续讲话的空档。VAD 不可用则沿用 Whisper 的跳窗补识别。
+    covered = [(_to_ms(seg["start"]), _to_ms(seg["end"])) for seg in segments]
+    duration = len(audio)
+    cursor = 0
+    gaps = []
+    for start, end in sorted([*covered, *known_gaps, (duration, duration)]):
+        if start - cursor >= 8000 and audio[cursor:start].dBFS > -50:
+            gaps.append((cursor, start))
+        cursor = max(cursor, end)
+    if not gaps:
+        return []
+    try:
+        from .ark_asr import _vad_segments
+        speech = _vad_segments(str(vocals_file))
+    except (ImportError, OSError, RuntimeError, ValueError) as exc:
+        log.warning("Whisper 无字幕语音检测不可用：%s", exc)
+        return []
+
+    detected = []
+    for start, end in gaps:
+        for left in range(start, end, 30_000):
+            right = min(left + 30_000, end)
+            voiced = [(max(a, left), min(b, right)) for a, b in speech if a < right and b > left]
+            if sum(b - a for a, b in voiced) >= 8000:
+                detected.append((voiced[0][0], voiced[-1][1]))
+    return detected
+
+
 def _recover_window_gaps(model, vocals_file: Path, audio: AudioSegment, segments: list, language: str, *,
-                         cues: list[Cue] | None = None):
+                         cues: list[Cue] | None = None, check_voice: bool = False):
     gaps = _caption_gap_candidates(audio, segments, cues) if cues else _window_gap_candidates(audio, segments)
+    if check_voice and not cues:
+        gaps = sorted([*gaps, *_uncovered_voice(vocals_file, audio, segments, gaps)])
     if not gaps:
         return segments, []
 
@@ -185,6 +219,92 @@ def _recover_window_gaps(model, vocals_file: Path, audio: AudioSegment, segments
     return sorted([*segments, *extra], key=lambda seg: seg["start"]), report
 
 
+# 过滤大段纯音乐/无人声空档的参数（保守阈值，避免误裁轻声对白或打断上下文）
+_SILENCE_FRAME_MS = 250
+_MIN_SKIP_SILENCE_MS = 6000
+_CLIP_PAD_MS = 1000
+_HALLUCINATION_SILENCE_THRESHOLD_S = 2.0
+
+
+def _speech_clip_timestamps(audio: AudioSegment) -> list[float] | None:
+    """检测人声分离轨中的大段无人声/纯音乐静音区，返回需要解码的宏语音区间（秒）。
+
+    仅在检测到至少一段连续 >= 6 秒的明显低能量空档（同时低于 -50 dBFS 且比正常人声低
+    26 dB 以上）时才启用分片；普通连续讲话视频返回 None，保持原生全段解码行为。
+    """
+    duration_ms = len(audio)
+    if duration_ms < _MIN_SKIP_SILENCE_MS + _SILENCE_FRAME_MS:
+        return None
+
+    mono = audio.set_channels(1)
+    sample_width = mono.sample_width
+    scale = float(1 << (8 * sample_width - 1)) if sample_width in (1, 2, 4) else 32768.0
+    samples = np.asarray(mono.get_array_of_samples(), dtype=np.float32) / scale
+    if sample_width == 1:
+        # 8-bit PCM 为无符号偏移
+        samples = samples - 1.0
+
+    frame_samples = max(1, int(round(mono.frame_rate * _SILENCE_FRAME_MS / 1000)))
+    frame_count = len(samples) // frame_samples
+    if frame_count < 4:
+        return None
+
+    blocks = samples[:frame_count * frame_samples].reshape(frame_count, frame_samples)
+    rms = np.sqrt(np.mean(blocks * blocks, axis=1))
+    frame_dbfs = 20.0 * np.log10(np.maximum(rms, 1e-9))
+
+    active_dbfs = frame_dbfs[frame_dbfs > -55.0]
+    if active_dbfs.size == 0:
+        return None
+
+    # 保守安静门限：同时低于 -50 dBFS 且比正常说话 85 分位低 26 dB，避免误剪轻声人声
+    ref_dbfs = float(np.percentile(active_dbfs, 85))
+    quiet_dbfs = min(-50.0, ref_dbfs - 26.0)
+    voiced = frame_dbfs >= quiet_dbfs
+
+    # 收集有声区间
+    raw_spans: list[tuple[int, int]] = []
+    idx = 0
+    while idx < frame_count:
+        if not voiced[idx]:
+            idx += 1
+            continue
+        start_idx = idx
+        while idx < frame_count and voiced[idx]:
+            idx += 1
+        start_ms = start_idx * _SILENCE_FRAME_MS
+        end_ms = min(duration_ms, idx * _SILENCE_FRAME_MS)
+        raw_spans.append((start_ms, end_ms))
+    if not raw_spans:
+        return None
+
+    # 将间隔小于 _MIN_SKIP_SILENCE_MS 的有声区间合并为宏语音块，保持 Whisper 长上下文
+    merged: list[tuple[int, int]] = [raw_spans[0]]
+    for start_ms, end_ms in raw_spans[1:]:
+        prev_start, prev_end = merged[-1]
+        if start_ms - prev_end < _MIN_SKIP_SILENCE_MS:
+            merged[-1] = (prev_start, max(prev_end, end_ms))
+        else:
+            merged.append((start_ms, end_ms))
+
+    # 两侧各外扩安全余量，并合并外扩后产生重叠的区间
+    padded: list[tuple[int, int]] = []
+    for start_ms, end_ms in merged:
+        p_start = max(0, start_ms - _CLIP_PAD_MS)
+        p_end = min(duration_ms, end_ms + _CLIP_PAD_MS)
+        if padded and p_start <= padded[-1][1]:
+            padded[-1] = (padded[-1][0], max(padded[-1][1], p_end))
+        else:
+            padded.append((p_start, p_end))
+
+    # 仅当确实跳过了 >= 6 秒的纯无人声区域时才传 clip_timestamps
+    covered_ms = sum(end_ms - start_ms for start_ms, end_ms in padded)
+    if duration_ms - covered_ms < _MIN_SKIP_SILENCE_MS:
+        return None
+
+    return [round(stamp / 1000, 3) for span in padded for stamp in span]
+
+
 def recognize_speech(vocals_file: Path, session: Path, language: str) -> Path:
     metadata_dir = session / "metadata"
     metadata_dir.mkdir(parents=True, exist_ok=True)
@@ -192,31 +312,65 @@ def recognize_speech(vocals_file: Path, session: Path, language: str) -> Path:
     if output_file.exists():
         return output_file
 
+    audio = AudioSegment.from_file(vocals_file)
+    speech_clips = _speech_clip_timestamps(audio)
     model = _load_model()
-    result = model.transcribe(
-        str(vocals_file),
-        language=language,
-        word_timestamps=True,
-        verbose=False,
-    )
+    transcribe_kwargs = {
+        "language": language,
+        "word_timestamps": True,
+        "verbose": False,
+        # 关闭跨窗口文本条件依赖，防止无人声/音乐幻觉向后续窗口滚雪球复读
+        "condition_on_previous_text": False,
+        # 对被 >= 2 秒静音包围的异常词片段触发内置静音跳过
+        "hallucination_silence_threshold": _HALLUCINATION_SILENCE_THRESHOLD_S,
+    }
+    if speech_clips:
+        transcribe_kwargs["clip_timestamps"] = speech_clips
+        log.info("Whisper 跳过大段无人声/纯音乐区间，仅解码 %d 个语音宏区间", len(speech_clips) // 2)
+
+    result = model.transcribe(str(vocals_file), **transcribe_kwargs)
 
     # 保存首次解码的原生数据，便于和补识别、分句后的产物对照。
     (metadata_dir / "asr.raw.whisper.json").write_text(
         json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8",
     )
     segments = result.get("segments") or []
-    if not segments:
+    turbo = os.getenv("WHISPER_MODEL", "large-v3-turbo") in {"turbo", "large-v3-turbo"}
+    if not segments and not turbo:
         raise RuntimeError("Whisper did not return any segments.")
 
-    audio = AudioSegment.from_file(vocals_file)
     cues = read_session_cues(session) if language == "en" else []
-    segments, recovery = _recover_window_gaps(model, vocals_file, audio, segments, language, cues=cues)
-    text = "".join(seg["text"] for seg in segments) if recovery else (result.get("text") or "")
+    segments, recovery = _recover_window_gaps(
+        model, vocals_file, audio, segments, language, cues=cues, check_voice=turbo,
+    )
+    caption_report = []
+    if cues and turbo:
+        segments, caption_report = whisper_caption_recovery.recover(
+            model, audio, segments, cues, session / "media" / "video_source.mp4",
+        )
+        report_file = metadata_dir / "whisper_caption_recovery.json"
+        if caption_report:
+            report_file.write_text(json.dumps(caption_report, ensure_ascii=False, indent=2), encoding="utf-8")
+        else:
+            report_file.unlink(missing_ok=True)
+        unresolved = [row for row in caption_report if row["action"] == "review_required"]
+        if unresolved:
+            ranges = "、".join(f"{row['start_time'] / 1000:.2f}–{row['end_time'] / 1000:.2f} 秒"
+                              for row in unresolved)
+            raise RuntimeError(f"ASR 待复核：{ranges}。原字幕与复识别结果仍有明显差异。")
+
+    if not segments:
+        raise RuntimeError("Whisper did not return any speech segments.")
+
+    text = ("".join(seg["text"] for seg in segments)
+            if recovery or caption_report else (result.get("text") or ""))
     payload = {
         "audio_info": {"duration": len(audio)},
         "result": {"text": text.strip(), "utterances": _convert_segments(segments)},
     }
     if recovery:
         payload["whisper_gap_recovery"] = recovery
+    if caption_report:
+        payload["whisper_caption_recovery"] = caption_report
     output_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return output_file

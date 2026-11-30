@@ -93,6 +93,7 @@ class PoEEntries(HTMLParser):
             or (self.category == "unique" and "UniqueItem" in classes)
             or (self.category == "currency" and classes & {"currencyitem", "item_currency"})
             or (self.category in ("keystones", "notables") and "PassiveSkills" in hover)
+            or (self.category == "atlas_passives" and "PassiveSkills" in classes and "PassiveSkills" in hover)
             or (self.category == "bases" and "BaseItemTypes" in hover and "whiteitem" in classes)
             or (self.category == "mercenaries" and self.in_strong)
         )
@@ -140,6 +141,7 @@ def trade_stats(payload):
 def add_poe1_names(pack: Dictionary, source: Sources):
     pages = [
         ("notables", "Notable", 350), ("mercenaries", "Mercenaries", 10),
+        ("atlas_passives", "Atlas_passive_skill", 150),
         ("bases", "Body_Armours", 65), ("bases", "Rings", 20), ("bases", "Amulets", 12),
         ("bases", "Helmets", 30), ("bases", "Gloves", 25), ("bases", "Boots", 25),
         ("bases", "Belts", 8), ("bases", "Shields", 35),

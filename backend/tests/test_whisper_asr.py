@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import json
 import sys
+
+import pytest
 from types import SimpleNamespace
 
 from pydub import AudioSegment
 from pydub.generators import Sine
 
-from backend.app.adapters import whisper_asr
+from backend.app.adapters import ark_asr, whisper_asr
 from backend.app.adapters.youtube_assets import CAPTION, CAPTION_INFO, Cue
 
 
@@ -39,6 +41,7 @@ def test_load_model_removes_corrupt_cache_and_retries(monkeypatch, tmp_path):
 
 
 def test_recognize_speech_recovers_an_abandoned_whisper_window(monkeypatch, tmp_path):
+    monkeypatch.setattr(ark_asr, "_vad_segments", lambda path: [])
     original = [
         {"seek": 0, "start": 1.0, "end": 5.4, "text": " First scene."},
         {"seek": 3000, "start": 30.0, "end": 32.0, "text": " Next window."},
@@ -130,3 +133,135 @@ def test_whisper_ignores_lingering_caption_and_music_in_gap():
 
     assert merged == segments
     assert report == []
+
+
+def _caption_recovery_fixture(tmp_path, monkeypatch, *, can_recover):
+    from backend.app.adapters import parakeet_asr, whisper_caption_recovery
+
+    words = "welcome everyone today we explain how the sanctuary map and its vault can improve the value of boss rushing while keeping every run fast".split()
+    restored_start = 20.2
+    tokens = [
+        {"word": " " + word, "start": restored_start + i * 0.6 - 18.8,
+         "end": restored_start + i * 0.6 - 18.8 + 0.25}
+        for i, word in enumerate(words)
+    ]
+    restored = {"start": tokens[0]["start"], "end": tokens[-1]["end"],
+                "text": " " + " ".join(words), "words": tokens}
+    original = [
+        {"start": 5.0, "end": 5.8, "text": " Thank you."},
+        {"start": 22.0, "end": 23.0, "text": " Good evening."},
+        {"start": 30.0, "end": 31.0, "text": " See you soon."},
+        {"start": 44.0, "end": 45.0, "text": " Keep this intact."},
+    ]
+
+    def transcribe(audio, **options):
+        if "clip_timestamps" in options:
+            return {"segments": []}
+        if isinstance(audio, str):
+            return {"segments": original}
+        assert options["condition_on_previous_text"] is False
+        assert len(audio) < 30 * 16000
+        return {"segments": [restored] if can_recover else []}
+
+    monkeypatch.setenv("WHISPER_MODEL", "large-v3-turbo")
+    monkeypatch.setattr(whisper_asr, "_load_model", lambda: SimpleNamespace(transcribe=transcribe))
+    monkeypatch.setattr(parakeet_asr, "_recognizer", object)
+    monkeypatch.setattr(whisper_caption_recovery, "_parakeet", lambda recognizer, audio: [])
+    audio = tmp_path / "source.wav"
+    with Sine(220).to_audio_segment(duration=50000, volume=-22).export(audio, format="wav"):
+        pass
+    (tmp_path / "metadata").mkdir()
+    (tmp_path / CAPTION_INFO).write_text('{"kind":"automatic","language":"en"}', encoding="utf-8")
+    (tmp_path / CAPTION).write_text(
+        "WEBVTT\n\n00:00:02.000 --> 00:00:04.990\n[music]\n\n00:00:05.000 --> 00:00:10.000\n[music]\n\n"
+        f"00:00:20.000 --> 00:00:39.900\n{' '.join(words)}\n\n"
+        "00:00:43.900 --> 00:00:45.100\nKeep this intact.\n", encoding="utf-8",
+    )
+    return audio, " ".join(words)
+
+
+def test_whisper_replaces_mismatched_speech_and_removes_false_music_caption(tmp_path, monkeypatch):
+    audio, text = _caption_recovery_fixture(tmp_path, monkeypatch, can_recover=True)
+    output = whisper_asr.recognize_speech(audio, tmp_path, "en")
+    payload = json.loads(output.read_text(encoding="utf-8"))
+    assert payload["result"]["text"] == text + " Keep this intact."
+    recovered, untouched = payload["result"]["utterances"]
+    assert recovered["words"][0]["start_time"] == 20200
+    assert untouched["start_time"] == 44000
+    assert [(row["action"], row["reason"]) for row in payload["whisper_caption_recovery"]] == [
+        ("replaced", "caption_mismatch"), ("removed", "music_caption"),
+    ]
+
+
+def test_whisper_holds_severe_unresolved_caption_mismatch(tmp_path, monkeypatch):
+    audio, _ = _caption_recovery_fixture(tmp_path, monkeypatch, can_recover=False)
+    with pytest.raises(RuntimeError, match=r"ASR 待复核：20.00–40.00 秒"):
+        whisper_asr.recognize_speech(audio, tmp_path, "en")
+    assert not (tmp_path / "metadata" / "asr.json").exists()
+    report = json.loads((tmp_path / "metadata" / "whisper_caption_recovery.json").read_text(encoding="utf-8"))
+    assert report[0]["action"] == "review_required"
+
+
+def test_whisper_uses_voice_detection_without_captions(monkeypatch):
+    monkeypatch.setattr(ark_asr, "_vad_segments", lambda path: [(4000, 6000), (9000, 21000)])
+    audio = Sine(220).to_audio_segment(duration=30000, volume=-22)
+    segments = [{"start": 1.0, "end": 7.5, "text": " Intro."},
+                {"start": 25.0, "end": 27.0, "text": " Ending."}]
+    assert whisper_asr._uncovered_voice("audio.wav", audio, segments, []) == [(9000, 21000)]
+
+
+def test_whisper_speech_clip_timestamps_skips_long_silent_music_gaps():
+    """超过 6 秒的纯无人声/静音段应被跳过，两侧保留 1 秒安全边；短停顿不断开。"""
+    silent_12s = AudioSegment.silent(duration=12000)
+    speech_8s = Sine(220).to_audio_segment(duration=8000, volume=-22)
+    short_gap_3s = AudioSegment.silent(duration=3000)
+    speech_6s = Sine(220).to_audio_segment(duration=6000, volume=-22)
+    silent_10s = AudioSegment.silent(duration=10000)
+    speech_5s = Sine(220).to_audio_segment(duration=5000, volume=-22)
+    # 0-12s 静音, 12-20s 人声, 20-23s 短停顿(不切), 23-29s 人声, 29-39s 静音, 39-44s 人声
+    audio = silent_12s + speech_8s + short_gap_3s + speech_6s + silent_10s + speech_5s
+
+    clips = whisper_asr._speech_clip_timestamps(audio)
+    assert clips is not None
+    assert len(clips) == 4
+    # 第一宏区间覆盖 12-29s（含两侧 1s 余量）
+    assert 10.5 <= clips[0] <= 11.5
+    assert 29.5 <= clips[1] <= 30.5
+    # 第二宏区间覆盖 39-44s（含两侧 1s 余量）
+    assert 37.5 <= clips[2] <= 38.5
+    assert 43.5 <= clips[3] <= 44.0
+
+
+def test_whisper_speech_clip_timestamps_returns_none_for_continuous_speech():
+    """没有大段无人声空档时返回 None，保持原生整段解码。"""
+    audio = (
+        Sine(220).to_audio_segment(duration=10000, volume=-22)
+        + AudioSegment.silent(duration=3000)
+        + Sine(220).to_audio_segment(duration=10000, volume=-22)
+    )
+    assert whisper_asr._speech_clip_timestamps(audio) is None
+
+
+def test_whisper_primary_transcribe_enables_anti_hallucination_options(monkeypatch, tmp_path):
+    """主解码应开启防幻觉参数，并在存在大段静音时传入宏语音区间 clip_timestamps。"""
+    captured = {}
+
+    def transcribe(path, **kwargs):
+        captured.update(kwargs)
+        return {
+            "text": "Hello world.",
+            "segments": [{"seek": 0, "start": 12.2, "end": 14.0, "text": " Hello world."}],
+        }
+
+    monkeypatch.setattr(whisper_asr, "_load_model", lambda: SimpleNamespace(transcribe=transcribe))
+    monkeypatch.setattr(ark_asr, "_vad_segments", lambda path: [])
+    audio = AudioSegment.silent(duration=12000) + Sine(220).to_audio_segment(duration=6000, volume=-22)
+    wav = tmp_path / "vocals.wav"
+    audio.export(wav, format="wav")
+
+    whisper_asr.recognize_speech(wav, tmp_path, language="en")
+    assert captured["condition_on_previous_text"] is False
+    assert captured["hallucination_silence_threshold"] == 2.0
+    assert "clip_timestamps" in captured
+    assert len(captured["clip_timestamps"]) == 2
+    assert captured["clip_timestamps"][0] >= 10.5

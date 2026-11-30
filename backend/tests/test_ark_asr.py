@@ -16,6 +16,7 @@ from backend.app.adapters.ark_asr import (
     _build_bad_words_ids,
     _distribute_utterances,
     _split_text_to_sentences,
+    _stitch_cross_chunk_utterances,
     _transcribe_chunk,
     _vad_segments,
 )
@@ -411,3 +412,153 @@ def test_word_alignment_moves_continuation_to_real_speech_time():
     assert [(u["text"], u["start_time"], u["end_time"]) for u in rows] == [
         ("If you just pick up anything.", 149200, 150700),
     ]
+
+
+@patch("backend.app.adapters.ark_asr._load_vad_model")
+def test_quiet_cut_finds_wider_silence_up_to_five_seconds_before_limit(load):
+    """截断前 3.5 秒处的静音谷底也能被扩大后的找刀口窗口命中。"""
+    samples = np.full(60000, 1000, dtype="<i2")
+    samples[26300:26800] = 0
+    audio = AudioSegment(samples.tobytes(), frame_rate=1000, sample_width=2, channels=1)
+    load.return_value.generate.return_value = [
+        {"value": [[0, 30000], [30000, 60000]]},
+    ]
+    spans = _vad_segments("test.wav", 60000, audio=audio)
+    assert 26350 <= spans[0][1] <= 26750
+    assert spans[0][1] == spans[1][0]
+
+
+def test_align_splits_at_pause_and_shifts_conjunction_to_next_sentence():
+    """停顿出现在连词后且两侧足够长时，切点前移至连词之前，且避开冠词后的短犹豫停顿。"""
+    text = (
+        "Your destructive link always breaks whenever it happens so "
+        "mana siphoner is a belt problem for every aura bot."
+    )
+    # 构造词级时间：左段约 3.4s，"so" 后停顿 800ms，右段约 4.6s（其中 "a" 后停顿 960ms 应避开不拆）
+    tokens = [
+        ("your", 0.0, 0.4), ("destructive", 0.4, 0.9), ("link", 0.9, 1.3),
+        ("always", 1.3, 1.7), ("breaks", 1.7, 2.2), ("whenever", 2.2, 2.7),
+        ("it", 2.7, 2.9), ("happens", 2.9, 3.4),
+        ("so", 3.45, 3.7),
+        ("mana", 4.5, 4.9), ("siphoner", 4.9, 5.4), ("is", 5.4, 5.6),
+        ("a", 5.6, 5.75),
+        ("belt", 6.71, 7.1), ("problem", 7.1, 7.5), ("for", 7.5, 7.7),
+        ("every", 7.7, 8.1), ("aura", 8.1, 8.4), ("bot", 8.4, 8.8),
+    ]
+    aligner = MagicMock()
+    aligner.align.return_value = [SimpleNamespace(items=[
+        SimpleNamespace(text=w, start_time=s, end_time=e) for w, s, e in tokens
+    ])]
+    audio = np.zeros(10 * 16000, dtype=np.float32)
+    rows = _align_utterances(aligner, audio, text, 10000, 20000, "en")
+    assert [r["text"] for r in rows] == [
+        "Your destructive link always breaks whenever it happens",
+        "so mana siphoner is a belt problem for every aura bot.",
+    ]
+    assert rows[0]["end_time"] == 13400
+    assert rows[1]["start_time"] == 13450
+
+
+def test_align_does_not_over_split_short_clauses_for_voice_clone_stability():
+    """两侧不足 3 秒的普通停顿不应强行切碎，保障逐句声音克隆参考音频足够稳定。"""
+    text = "First short clause here and second short clause there."
+    tokens = [
+        ("first", 0.0, 0.4), ("short", 0.4, 0.8), ("clause", 0.8, 1.3), ("here", 1.3, 1.8),
+        # 中间停顿 700ms，但左右各不到 2 秒，不应切碎
+        ("and", 2.5, 2.8), ("second", 2.8, 3.2), ("short", 3.2, 3.6), ("clause", 3.6, 4.0), ("there", 4.0, 4.4),
+    ]
+    aligner = MagicMock()
+    aligner.align.return_value = [SimpleNamespace(items=[
+        SimpleNamespace(text=w, start_time=s, end_time=e) for w, s, e in tokens
+    ])]
+    audio = np.zeros(6 * 16000, dtype=np.float32)
+    rows = _align_utterances(aligner, audio, text, 0, 6000, "en")
+    assert len(rows) == 1
+    assert rows[0]["text"] == text
+
+
+def test_align_splits_long_unpunctuated_speech_at_clause_boundaries():
+    """无标点超长连读句应按语义边界和相对停顿拆分为多段，并兼顾单句长度不切过碎。"""
+    text = (
+        "This footage looks completely different than earlier gameplay "
+        "and then we see the campaign damage looking wild "
+        "but I really think this build is already one shotting bosses "
+        "because the support gem duplicates every strike"
+    )
+    raw_words = text.split()
+    items = []
+    cursor = 0.0
+    for idx, word in enumerate(raw_words):
+        # 在分句边界处给一点真实口播小气口（300ms），总长约 16s
+        if word.lower() in {"and", "but", "because"}:
+            cursor += 0.30
+        items.append(SimpleNamespace(text=word.lower(), start_time=cursor, end_time=cursor + 0.42))
+        cursor += 0.45
+
+    aligner = MagicMock()
+    aligner.align.return_value = [SimpleNamespace(items=items)]
+    audio = np.zeros(int((cursor + 1) * 16000), dtype=np.float32)
+    rows = _align_utterances(aligner, audio, text, 0, int((cursor + 1) * 1000), "en")
+
+    assert len(rows) >= 2
+    assert "".join("".join(r["text"].split()) for r in rows) == "".join(text.split())
+    assert all(3000 <= r["end_time"] - r["start_time"] <= 11000 for r in rows)
+    for prev, cur in zip(rows, rows[1:]):
+        assert prev["end_time"] <= cur["start_time"]
+
+
+def test_align_handles_case_mismatch_and_minor_boundary_overlap():
+    """对齐器返回全小写词且句界轻微重叠时，不应整块退回比例估算。"""
+    text = "First sentence here. Next sentence starts."
+    items = [
+        SimpleNamespace(text="first", start_time=0.0, end_time=0.5),
+        SimpleNamespace(text="sentence", start_time=0.5, end_time=1.0),
+        SimpleNamespace(text="here", start_time=1.0, end_time=1.52),
+        # 轻微重叠 20ms
+        SimpleNamespace(text="next", start_time=1.50, end_time=1.9),
+        SimpleNamespace(text="sentence", start_time=1.9, end_time=2.4),
+        SimpleNamespace(text="starts", start_time=2.4, end_time=2.9),
+    ]
+    aligner = MagicMock()
+    aligner.align.return_value = [SimpleNamespace(items=items)]
+    audio = np.zeros(4 * 16000, dtype=np.float32)
+    rows = _align_utterances(aligner, audio, text, 1000, 5000, "en")
+
+    assert [r["text"] for r in rows] == ["First sentence here.", "Next sentence starts."]
+    assert rows[0]["end_time"] == 2520
+    assert rows[1]["start_time"] == 2520
+
+
+def test_stitch_cross_chunk_repairs_dangling_preposition_cut():
+    """跨块处以悬空连词加孤立句号截断时，应去掉孤立句号并缝合为自然语句。"""
+    chunk_a = [{
+        "text": "More skills are not shown here because.",
+        "start_time": 1000,
+        "end_time": 3400,
+        "words": [
+            {"text": "more", "start_time": 1000, "end_time": 1300},
+            {"text": "skills", "start_time": 1300, "end_time": 1700},
+            {"text": "are", "start_time": 1700, "end_time": 1900},
+            {"text": "not", "start_time": 1900, "end_time": 2200},
+            {"text": "shown", "start_time": 2200, "end_time": 2600},
+            {"text": "here", "start_time": 2600, "end_time": 2900},
+            {"text": "because", "start_time": 2900, "end_time": 3400},
+        ],
+    }]
+    chunk_b = [{
+        "text": "they are still in testing.",
+        "start_time": 3550,
+        "end_time": 5200,
+        "words": [
+            {"text": "they", "start_time": 3550, "end_time": 3800},
+            {"text": "are", "start_time": 3800, "end_time": 4000},
+            {"text": "still", "start_time": 4000, "end_time": 4300},
+            {"text": "in", "start_time": 4300, "end_time": 4500},
+            {"text": "testing", "start_time": 4500, "end_time": 5200},
+        ],
+    }]
+    stitched = _stitch_cross_chunk_utterances([chunk_a, chunk_b], "en")
+    assert len(stitched) == 1
+    assert stitched[0]["text"] == "More skills are not shown here because they are still in testing."
+    assert stitched[0]["start_time"] == 1000
+    assert stitched[0]["end_time"] == 5200

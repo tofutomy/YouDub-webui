@@ -11,6 +11,8 @@
 // or defaults to the FastAPI dev server at 127.0.0.1:8000.
 // ---------------------------------------------------------------------------
 
+import type { Direction } from "@/lib/directions"
+
 function configuredApiBase(): string {
   const configured = process.env.NEXT_PUBLIC_API_BASE_URL?.trim()
   if (configured) return configured.replace(/\/$/, "")
@@ -47,6 +49,7 @@ export class ApiError extends Error {
 
 export type StageStatus = "pending" | "running" | "succeeded" | "failed"
 export type TaskStatus = "queued" | "running" | "succeeded" | "failed"
+export type DubbingEnhanceMode = "off" | "standard" | "strong"
 
 export type TaskStage = {
   task_id: string
@@ -77,7 +80,7 @@ export type Task = {
   asr_language: string | null
   target_language: string | null
   add_subtitles: number | null
-  enhance_dubbing_audio: number | null
+  enhance_dubbing_audio: DubbingEnhanceMode | number | null
   stop_requested: number | null
   translate_mode: string | null
   validate_translation: number | null
@@ -144,7 +147,7 @@ export type StageConfig = {
   asr_language: string
   target_language: string
   add_subtitles: boolean
-  enhance_dubbing_audio: boolean
+  enhance_dubbing_audio: DubbingEnhanceMode
   translate_mode: string
   validate_translation: boolean
   tts_mode: string
@@ -230,6 +233,8 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 }
 
 export type TaskSummary = {
+  direction: Direction | null
+  duration_seconds: number | null
   id: string
   url: string
   title: string | null
@@ -254,8 +259,9 @@ export async function getTaskLog(taskId: string): Promise<string> {
   return response.text()
 }
 
-export function listTasks(limit = 10, offset = 0) {
-  return request<{ tasks: TaskSummary[]; total: number }>(`/api/tasks?limit=${limit}&offset=${offset}`)
+export function listTasks(limit = 10, offset = 0, filters: Record<string, string> = {}) {
+  const params = new URLSearchParams({ limit: String(limit), offset: String(offset), ...filters })
+  return request<{ tasks: TaskSummary[]; total: number; active_total: number }>(`/api/tasks?${params}`)
 }
 
 export function getTask(taskId: string) {

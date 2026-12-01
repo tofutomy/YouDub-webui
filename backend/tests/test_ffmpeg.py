@@ -270,20 +270,35 @@ def test_build_dubbing_mix_filter_adapts_to_audio_harshness(tmp_path):
     harsh_wav = tmp_path / "harsh.wav"
     harsh = 0.08 * np.sin(2 * np.pi * 400 * t) + 0.12 * np.sin(2 * np.pi * 2200 * t) + 0.10 * np.sin(2 * np.pi * 3800 * t)
     sf.write(harsh_wav, harsh, sr)
-    harsh_filter, harsh_strength = ffmpeg.build_dubbing_mix_filter(harsh_wav, enhance_dubbing_audio=True)
+    harsh_filter, harsh_strength = ffmpeg.build_dubbing_mix_filter(harsh_wav, enhance_dubbing_audio="standard")
     assert harsh_strength > 0.8
     assert "adeclick=" in harsh_filter
     assert "equalizer=f=2000" in harsh_filter
     assert "deesser=" in harsh_filter
 
-    # 关闭修复开关时，应完整回退到原始混音滤镜链
+    # 强力档：即使在干净人声下也启用基础圆润塑形与更强防炸修复，刺耳人声下力度高于标准档
+    strong_clean_filter, strong_clean_strength = ffmpeg.build_dubbing_mix_filter(clean_wav, enhance_dubbing_audio="strong")
+    assert strong_clean_strength == 0.45
+    assert "adeclip=w=55:o=75:a=10:t=8" in strong_clean_filter
+    assert "adeclick=w=55:o=75:a=2:t=1.8" in strong_clean_filter
+    assert "equalizer=f=2000" in strong_clean_filter
+    assert "alimiter=limit=-2.5dB" in strong_clean_filter
+
+    strong_harsh_filter, strong_harsh_strength = ffmpeg.build_dubbing_mix_filter(harsh_wav, enhance_dubbing_audio="strong")
+    assert strong_harsh_strength == 1.0
+    assert "equalizer=f=3600:t=q:w=1.2:g=-4.40" in strong_harsh_filter
+    assert "knee=8.0" in strong_harsh_filter
+
+    # 关闭修复档位（兼容 False / "off"）时，应完整回退到原始混音滤镜链
     off_filter, off_strength = ffmpeg.build_dubbing_mix_filter(harsh_wav, enhance_dubbing_audio=False)
+    off_str_filter, off_str_strength = ffmpeg.build_dubbing_mix_filter(harsh_wav, enhance_dubbing_audio="off")
     assert off_strength == 0.0
-    assert off_filter == "[0:a]volume=1.0[a0];[1:a]volume=0.30[a1];[a0][a1]amix=inputs=2:duration=longest:normalize=0[aout]"
+    assert off_str_strength == 0.0
+    assert off_filter == off_str_filter == "[0:a]volume=1.0[a0];[1:a]volume=0.30[a1];[a0][a1]amix=inputs=2:duration=longest:normalize=0[aout]"
 
 
 def test_merge_video_rerenders_when_enhance_option_toggles(monkeypatch, tmp_path):
-    """验证切换配音修复开关后重跑 merge_video 不会误用旧的成片缓存。"""
+    """验证切换配音修复档位后重跑 merge_video 不会误用旧的成片缓存。"""
     session = tmp_path / "session"
     metadata_dir = session / "metadata"
     metadata_dir.mkdir(parents=True)
@@ -299,17 +314,28 @@ def test_merge_video_rerenders_when_enhance_option_toggles(monkeypatch, tmp_path
 
     monkeypatch.setattr(ffmpeg.subprocess, "run", fake_run)
 
-    # 首次默认开启修复
+    # 首次默认标准档
     ffmpeg.merge_video(tmp_path / "v.mp4", tmp_path / "d.wav", tmp_path / "b.wav", timings, session, add_subtitles=False)
-    # 同参数再次调用应命中缓存
-    ffmpeg.merge_video(tmp_path / "v.mp4", tmp_path / "d.wav", tmp_path / "b.wav", timings, session, add_subtitles=False)
-    assert len(mix_filters) == 1
-    assert "adeclip=" in mix_filters[0]
-
-    # 关闭修复开关后应重新渲染
+    # 同档位（兼容旧版 True）再次调用应命中缓存
     ffmpeg.merge_video(
         tmp_path / "v.mp4", tmp_path / "d.wav", tmp_path / "b.wav", timings, session,
-        add_subtitles=False, enhance_dubbing_audio=False,
+        add_subtitles=False, enhance_dubbing_audio=True,
+    )
+    assert len(mix_filters) == 1
+    assert "adeclip=w=55:o=75:a=8:t=10" in mix_filters[0]
+
+    # 切换到强力档应重新渲染
+    ffmpeg.merge_video(
+        tmp_path / "v.mp4", tmp_path / "d.wav", tmp_path / "b.wav", timings, session,
+        add_subtitles=False, enhance_dubbing_audio="strong",
     )
     assert len(mix_filters) == 2
-    assert "adeclip=" not in mix_filters[1]
+    assert "adeclip=w=55:o=75:a=10:t=8" in mix_filters[1]
+
+    # 关闭修复后应重新渲染
+    ffmpeg.merge_video(
+        tmp_path / "v.mp4", tmp_path / "d.wav", tmp_path / "b.wav", timings, session,
+        add_subtitles=False, enhance_dubbing_audio="off",
+    )
+    assert len(mix_filters) == 3
+    assert "adeclip=" not in mix_filters[2]

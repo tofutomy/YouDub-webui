@@ -13,7 +13,7 @@ import sqlite3
 import threading
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
@@ -29,6 +29,7 @@ from ..sanitize import sanitize_text
 from ..stops import STOPPED_BEFORE_START_MESSAGE, mark_task_as_stopped
 from ..task_config import TaskConfig
 from ..languages import (
+    SUPPORTED_DIRECTION_SET,
     LanguageConfigError,
     language_pair_to_direction,
     normalize_config_fields,
@@ -282,8 +283,18 @@ def update_task_config(task_id: str, payload: TaskConfig) -> dict[str, Any]:
 
 
 @router.get("")
-def list_tasks(limit: int = 100, offset: int = 0) -> dict[str, Any]:
-    return {"tasks": database.list_tasks(limit=limit, offset=offset), "total": database.count_tasks()}
+def list_tasks(
+    limit: int = 100,
+    offset: int = 0,
+    q: str = "",
+    status: Literal["", "queued", "running", "succeeded", "failed"] = "",
+    stage: str = "",
+    direction: str = "",
+    sort: Literal["newest", "oldest", "finished", "title", "longest", "shortest"] = "newest",
+) -> dict[str, Any]:
+    if direction and direction not in SUPPORTED_DIRECTION_SET:
+        raise HTTPException(status_code=422, detail="Unsupported translation direction")
+    return database.task_history_page(limit, offset, q=q, status=status, stage=stage, sort=sort, direction=direction)
 
 
 @router.get("/{task_id}")

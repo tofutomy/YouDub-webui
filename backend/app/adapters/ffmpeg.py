@@ -6,6 +6,7 @@ import re
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Literal
 
 from ..config import ffmpeg_binary, ffprobe_binary
 
@@ -208,6 +209,24 @@ def probe_video_duration(video_file: Path) -> float:
     raise RuntimeError("无法确定原视频画面的时长。")
 
 
+def source_duration_seconds(session: Path, metadata_duration: object) -> float | None:
+    """Use the source metadata when available, otherwise inspect the imported video."""
+    if isinstance(metadata_duration, (float, int, str)) and not isinstance(metadata_duration, bool):
+        try:
+            seconds = float(metadata_duration)
+            if math.isfinite(seconds) and seconds > 0:
+                return seconds
+        except (ValueError, OverflowError):
+            pass
+    video = session / "media" / "video_source.mp4"
+    try:
+        if video.is_file():
+            return probe_video_duration(video)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        pass
+    return None
+
+
 def probe_video_size(video_file: Path) -> tuple[int, int] | None:
     result = subprocess.run(
         [
@@ -278,10 +297,48 @@ def _find_or_generate_srt(session: Path, timings_file: Path) -> Path | None:
 
 MAX_TAIL_FREEZE_MS = 3000
 
+# 配音圆润与防炸修复档位定义（关闭 / 标准 / 强力）
+DubbingEnhanceMode = Literal["off", "standard", "strong"]
+DUBBING_ENHANCE_MODES: tuple[DubbingEnhanceMode, ...] = ("off", "standard", "strong")
+DEFAULT_DUBBING_ENHANCE_MODE: DubbingEnhanceMode = "standard"
+
 # 自适应配音润色阈值：统计 1.5k~5kHz 上中频相对 250~1kHz 核心人声的能量差（dB）
 # 干净温暖的人声一般在 -16 ~ -20 dB，炸麦/刺耳麦克风一般在 -8 ~ -12 dB
 _HARSH_DB_LOW = -15.0
 _HARSH_DB_HIGH = -11.0
+
+
+def normalize_dubbing_enhance_mode(value: object, *, strict: bool = False) -> DubbingEnhanceMode:
+    """将布尔/整型/字符串形式的配音润色配置统一规整为 off / standard / strong 档位。"""
+    if value is None:
+        return DEFAULT_DUBBING_ENHANCE_MODE
+    if isinstance(value, bool):
+        return "standard" if value else "off"
+    if isinstance(value, int):
+        if value == 0:
+            return "off"
+        if value == 1:
+            return "standard"
+        if value == 2:
+            return "strong"
+        if strict:
+            raise ValueError(f"不支持的配音润色档位：{value!r}")
+        return DEFAULT_DUBBING_ENHANCE_MODE
+    if isinstance(value, str):
+        cleaned = value.strip().lower()
+        if not cleaned:
+            if strict:
+                raise ValueError("配音润色档位不能为空。")
+            return DEFAULT_DUBBING_ENHANCE_MODE
+        if cleaned in {"off", "false", "0", "none"}:
+            return "off"
+        if cleaned in {"standard", "true", "1", "on"}:
+            return "standard"
+        if cleaned in {"strong", "2"}:
+            return "strong"
+    if strict:
+        raise ValueError(f"不支持的配音润色档位：{value!r}")
+    return DEFAULT_DUBBING_ENHANCE_MODE
 
 
 def analyze_dubbing_harshness(dubbing_file: Path) -> float:
@@ -333,10 +390,11 @@ def analyze_dubbing_harshness(dubbing_file: Path) -> float:
 def build_dubbing_mix_filter(
     dubbing_file: Path,
     *,
-    enhance_dubbing_audio: bool = True,
+    enhance_dubbing_audio: bool | str | int | None = DEFAULT_DUBBING_ENHANCE_MODE,
 ) -> tuple[str, float]:
-    """构造配音与背景音的混音滤镜链，开启修复时按音频刺耳度自适应调节圆润参数。"""
-    if not enhance_dubbing_audio:
+    """构造配音与背景音的混音滤镜链，按 off / standard / strong 档位调节防炸与圆润参数。"""
+    mode = normalize_dubbing_enhance_mode(enhance_dubbing_audio)
+    if mode == "off":
         return (
             "[0:a]volume=1.0[a0];[1:a]volume=0.30[a1];"
             "[a0][a1]amix=inputs=2:duration=longest:normalize=0[aout]",
@@ -344,8 +402,46 @@ def build_dubbing_mix_filter(
         )
 
     strength = analyze_dubbing_harshness(dubbing_file)
-    # 基础防炸保护：低切去掉喷麦轰鸣，adeclip 仅对削波平顶样本生效（干净音频几乎透传）
-    chain: list[str] = [
+    if mode == "strong":
+        # 强力档：保证基础暖润与防炸力度（下限 0.45），高刺耳度音频平滑拉满至 1.0
+        effective = max(0.45, min(1.0, 0.35 + 0.75 * strength))
+        # 更积极的低切、削波重建与微爆裂修复，针对炸麦/毛躁人声做重点收敛
+        chain: list[str] = [
+            "highpass=f=80:p=2",
+            "adeclip=w=55:o=75:a=10:t=8",
+            "adeclick=w=55:o=75:a=2:t=1.8",
+            f"equalizer=f=160:t=q:w=1.0:g={2.6 * effective:.2f}",
+            f"equalizer=f=450:t=q:w=1.2:g={-1.6 * effective:.2f}",
+            f"equalizer=f=2000:t=q:w=1.1:g={-4.0 * effective:.2f}",
+            f"equalizer=f=3600:t=q:w=1.2:g={-4.4 * effective:.2f}",
+            f"equalizer=f=5500:t=q:w=1.4:g={-3.8 * effective:.2f}",
+            f"treble=g={-4.5 * effective:.2f}:f=7000:t=q:w=0.7",
+            f"deesser=i={0.22 + 0.36 * effective:.2f}:m={0.40 + 0.25 * effective:.2f}:f=0.42:s=o",
+        ]
+        # 软拐点动态压缩（knee 控制在 FFmpeg 合法上限 8.0 以内），更快拦截突峰并补偿响度
+        threshold = -20.0 - 4.0 * effective
+        ratio = 3.0 + 0.8 * effective
+        attack = 4.0 - 2.0 * effective
+        release = 110.0 + 30.0 * effective
+        knee = 7.0 + 1.0 * effective
+        makeup = 1.5 + 2.3 * effective
+        chain.append(
+            f"acompressor=threshold={threshold:.1f}dB:ratio={ratio:.2f}"
+            f":attack={attack:.1f}:release={release:.0f}:knee={knee:.1f}:makeup={makeup:.2f}dB"
+        )
+        # 强力档混音前留 2.5dB 余量，叠加 BGM 与 AAC 编码时更不易二次削波
+        chain.append("alimiter=limit=-2.5dB:attack=2.5:release=65:level=false")
+        dub_filters = ",".join(chain)
+        filter_complex = (
+            f"[0:a]{dub_filters},volume=1.0[a0];"
+            "[1:a]volume=0.30[a1];"
+            "[a0][a1]amix=inputs=2:duration=longest:normalize=0,"
+            "alimiter=limit=-1.5dB:attack=5:release=50:level=false[aout]"
+        )
+        return filter_complex, effective
+
+    # 标准档：基础防炸保护，低切去掉喷麦轰鸣，adeclip 仅对削波平顶样本生效（干净音频几乎透传）
+    chain = [
         "highpass=f=75:p=2",
         "adeclip=w=55:o=75:a=8:t=10",
     ]
@@ -395,7 +491,7 @@ def merge_video(
     session: Path,
     *,
     add_subtitles: bool = True,
-    enhance_dubbing_audio: bool = True,
+    enhance_dubbing_audio: bool | str | int | None = DEFAULT_DUBBING_ENHANCE_MODE,
 ) -> Path:
     tmp_dir = session / "tmp"
     media_dir = session / "media"
@@ -403,9 +499,10 @@ def merge_video(
     media_dir.mkdir(parents=True, exist_ok=True)
     final_video = media_dir / "video_final.mp4"
     render_state_file = tmp_dir / "merge_video_state.json"
+    enhance_mode = normalize_dubbing_enhance_mode(enhance_dubbing_audio)
     desired_state = {
         "add_subtitles": bool(add_subtitles),
-        "enhance_dubbing_audio": bool(enhance_dubbing_audio),
+        "enhance_dubbing_audio": enhance_mode,
     }
     if final_video.exists():
         last_render = final_video.stat().st_mtime_ns
@@ -413,7 +510,13 @@ def merge_video(
         cached_state = None
         if render_state_file.is_file():
             try:
-                cached_state = json.loads(render_state_file.read_text(encoding="utf-8"))
+                raw_state = json.loads(render_state_file.read_text(encoding="utf-8"))
+                if isinstance(raw_state, dict) and "add_subtitles" in raw_state and "enhance_dubbing_audio" in raw_state:
+                    # 兼容旧版缓存中的布尔值（True -> standard, False -> off）
+                    cached_state = {
+                        "add_subtitles": bool(raw_state["add_subtitles"]),
+                        "enhance_dubbing_audio": normalize_dubbing_enhance_mode(raw_state["enhance_dubbing_audio"]),
+                    }
             except ValueError:
                 cached_state = None
         if cached_state == desired_state and all(
@@ -442,7 +545,7 @@ def merge_video(
             raise RuntimeError("配音轨超过成片画面时长。请从「合并音频」级联重跑，避免截去片尾配音。")
     mix_filter, _ = build_dubbing_mix_filter(
         dubbing_input,
-        enhance_dubbing_audio=enhance_dubbing_audio,
+        enhance_dubbing_audio=enhance_mode,
     )
     subprocess.run(
         [

@@ -11,6 +11,7 @@ All business-logic endpoints live in the ``routers`` sub-package.
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -80,10 +81,13 @@ async def lifespan(app: FastAPI):
     _cleanup_orphan_spawn_children()
     ensure_runtime_dirs()
     database.init_db()
-    database.backfill_titles_from_metadata()
     database.fail_stale_active_tasks()
     worker.start(run_task)
-    yield
+    backfill = asyncio.create_task(asyncio.to_thread(database.backfill_task_metadata))
+    try:
+        yield
+    finally:
+        await backfill
 
 
 # ---------------------------------------------------------------------------

@@ -305,6 +305,81 @@ def test_list_tasks_returns_history_newest_first(monkeypatch, tmp_path):
     assert set(body["tasks"][0].keys()) >= {"id", "url", "title", "status", "final_video_path"}
 
 
+def test_task_history_filters_before_pagination(monkeypatch, tmp_path):
+    configure_tmp_runtime(monkeypatch, tmp_path)
+    client = TestClient(main.app)
+    for task_id, title, stage in [
+        ("first", "POE 攻略 50%_甲", "tts"),
+        ("second", "poe 攻略 50%_乙", "tts"),
+        ("third", "POE 攻略 50%_丙", "asr"),
+        ("fourth", "poe 攻略 500", "tts"),
+    ]:
+        database.create_task(f"https://example.com/{task_id}", task_id=task_id)
+        database.update_task(task_id, title=title, status="failed", current_stage=stage)
+    database.create_task("https://example.com/other", task_id="active")
+
+    params = dict(q=" poe 攻略 50%_ ", stage="tts", status="failed", sort="oldest", limit=1)
+    for offset, expected in enumerate(["first", "second"]):
+        body = client.get("/api/tasks", params={**params, "offset": offset}).json()
+        assert [task["id"] for task in body["tasks"]] == [expected]
+        assert (body["total"], body["active_total"]) == (2, 1)
+
+    for query in ("example.com/other", "ACTIVE"):
+        body = client.get("/api/tasks", params={"q": query}).json()
+        assert [task["id"] for task in body["tasks"]] == ["active"]
+    assert client.get("/api/tasks", params={"q": "missing"}).json()["total"] == 0
+    assert client.get("/api/tasks", params={"sort": "unknown"}).status_code == 422
+
+    database.update_task("first", completed_at="2026-01-01", title="Zulu")
+    database.update_task("second", completed_at="2026-01-02", title="Alpha")
+    for sort in ("finished", "title"):
+        body = client.get("/api/tasks", params={"sort": sort, "limit": 1}).json()
+        assert body["tasks"][0]["id"] == "second"
+
+
+def test_history_orders_source_duration_and_backfills_existing_tasks(monkeypatch, tmp_path):
+    configure_tmp_runtime(monkeypatch, tmp_path)
+    client = TestClient(main.app)
+    for task_id in ("short", "long", "missing"):
+        session = tmp_path / task_id
+        (session / "metadata").mkdir(parents=True)
+        database.create_task(f"https://example.com/{task_id}", task_id=task_id)
+        database.update_task(task_id, session_path=str(session), title="Existing title")
+
+    (tmp_path / "short/metadata/ytdlp_info.json").write_text('{"duration": 9, "title": "Old"}')
+    (tmp_path / "long/metadata/ytdlp_info.json").write_text('{"duration": "N/A"}')
+    (tmp_path / "long/media").mkdir()
+    (tmp_path / "long/media/video_source.mp4").touch()
+    monkeypatch.setattr("backend.app.adapters.ffmpeg.probe_video_duration", lambda path: 3700.5)
+    database.backfill_task_metadata()
+    for sort, expected in [("shortest", ["short", "long"]), ("longest", ["long", "short"])]:
+        rows = client.get("/api/tasks", params={"sort": sort, "limit": 2}).json()["tasks"]
+        assert [row["id"] for row in rows] == expected
+        assert all(row["title"] == "Existing title" for row in rows)
+        last = client.get("/api/tasks", params={"sort": sort, "offset": 2}).json()["tasks"]
+        assert [(row["id"], row["duration_seconds"]) for row in last] == [("missing", None)]
+    assert database.get_task("long")["duration_seconds"] == 3700.5
+
+
+def test_history_filters_effective_language_direction(monkeypatch, tmp_path):
+    configure_tmp_runtime(monkeypatch, tmp_path)
+    client = TestClient(main.app)
+    for task_id, asr, target, url in [
+        ("default", None, None, "https://example.com/video"),
+        ("local", None, None, "localdir://local?direction=ja-zh"),
+        ("configured", "en", "zh", "localdir://configured?direction=ja-zh"),
+        ("partial", None, "en", "https://example.com/video"),
+    ]:
+        database.create_task(url, task_id=task_id, asr_language=asr, target_language=target)
+    for direction, expected in [("en-zh", ["configured", "default"]), ("ja-zh", ["local"]), ("zh-en", ["partial"])]:
+        for offset, task_id in enumerate(expected):
+            params = dict(direction=direction, limit=1, offset=offset, status="queued", sort="longest")
+            data = client.get("/api/tasks", params=params).json()
+            assert data["total"] == len(expected)
+            assert [(t["id"], t["direction"]) for t in data["tasks"]] == [(task_id, direction)]
+    assert client.get("/api/tasks", params={"direction": "unsupported"}).status_code == 422
+
+
 def test_task_detail_includes_stage_progress(monkeypatch, tmp_path):
     configure_tmp_runtime(monkeypatch, tmp_path)
     task_id = database.create_task("https://www.youtube.com/watch?v=progressapi")

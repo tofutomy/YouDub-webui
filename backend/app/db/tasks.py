@@ -6,8 +6,11 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from ..adapters.ffmpeg import DEFAULT_DUBBING_ENHANCE_MODE, normalize_dubbing_enhance_mode
 from ..config import LOG_DIR
+from ..languages import clean_language, normalize_language_pair
 from ..stages import STAGES
+from ..youtube import local_upload_direction, localdir_direction
 from .connection import ACTIVE_STATUSES, connect, now_iso
 
 
@@ -45,7 +48,7 @@ def create_task(
     asr_language: str | None = None,
     target_language: str | None = None,
     add_subtitles: bool = True,
-    enhance_dubbing_audio: bool = True,
+    enhance_dubbing_audio: bool | str | int | None = DEFAULT_DUBBING_ENHANCE_MODE,
     asr_model: str | None = None,
     translate_mode: str | None = None,
     validate_translation: bool = False,
@@ -63,13 +66,14 @@ def create_task(
 ) -> str:
     new_id = task_id or str(uuid.uuid4())
     created_at = now_iso()
+    enhance_mode = normalize_dubbing_enhance_mode(enhance_dubbing_audio)
     with connect() as conn:
         conn.execute(
             """
             INSERT INTO tasks (id, url, status, current_stage, created_at, asr_language, target_language, add_subtitles, enhance_dubbing_audio, asr_model, translate_mode, validate_translation, tts_mode, translate_provider_id, stop_after_translate, filter_fillers, demucs_model, demucs_shifts, storage_workdir, firefox_profile, translation_glossary, translation_terms, merge_short_sentences)
             VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (new_id, url, STAGES[0].name, created_at, asr_language, target_language, int(add_subtitles), int(enhance_dubbing_audio), asr_model, translate_mode, int(validate_translation), tts_mode, translate_provider_id, int(stop_after_translate), int(filter_fillers), demucs_model, demucs_shifts, storage_workdir, firefox_profile, translation_glossary, translation_terms, int(merge_short_sentences)),
+            (new_id, url, STAGES[0].name, created_at, asr_language, target_language, int(add_subtitles), enhance_mode, asr_model, translate_mode, int(validate_translation), tts_mode, translate_provider_id, int(stop_after_translate), int(filter_fillers), demucs_model, demucs_shifts, storage_workdir, firefox_profile, translation_glossary, translation_terms, int(merge_short_sentences)),
         )
         conn.executemany(
             """
@@ -106,15 +110,67 @@ def latest_task_id() -> str | None:
     return row["id"] if row else None
 
 
-def list_tasks(limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
+_TASK_SORTS = {
+    "newest": "created_at DESC, rowid DESC",
+    "oldest": "created_at ASC, rowid ASC",
+    "longest": "duration_seconds DESC NULLS LAST, created_at DESC, rowid DESC",
+    "shortest": "duration_seconds ASC NULLS LAST, created_at DESC, rowid DESC",
+    "finished": "completed_at DESC, created_at DESC, rowid DESC",
+    "title": "COALESCE(NULLIF(title, ''), url) COLLATE NOCASE, created_at DESC, rowid DESC",
+}
+
+
+def _history_direction(asr: str | None, target: str | None, url: str) -> str | None:
+    try:
+        fallback = None
+        if not clean_language(asr) and not clean_language(target):
+            fallback = local_upload_direction(url) or localdir_direction(url)
+        return "-".join(normalize_language_pair(asr, target, fallback_direction=fallback))
+    except ValueError:
+        return None
+
+
+def task_history_page(
+    limit: int, offset: int, *, q: str = "", status: str = "", stage: str = "",
+    sort: str = "newest", direction: str = "",
+) -> dict[str, Any]:
+    conditions = []
+    params = []
+    if q.strip():
+        conditions.append("(" + " OR ".join(
+            f"instr(lower({column}), lower(?)) > 0" for column in ("title", "url", "id")
+        ) + ")")
+        params.extend([q.strip()] * 3)
+    if status:
+        conditions.append("status = ?")
+        params.append(status)
+    if stage:
+        conditions.append("current_stage = ?")
+        params.append(stage)
+    if direction:
+        conditions.append("history_direction(asr_language, target_language, url) = ?")
+        params.append(direction)
+    where = " WHERE " + " AND ".join(conditions) if conditions else ""
+    order = _TASK_SORTS[sort]
     with connect() as conn:
+        conn.create_function("history_direction", 3, _history_direction, deterministic=True)
+        conn.execute("BEGIN")
+        total = conn.execute("SELECT COUNT(*) FROM tasks" + where, params).fetchone()[0]
+        active = conn.execute(
+            f"SELECT COUNT(*) FROM tasks WHERE status IN ({','.join('?' for _ in ACTIVE_STATUSES)})",
+            ACTIVE_STATUSES,
+        ).fetchone()[0]
         rows = conn.execute(
-            "SELECT id, url, title, status, current_stage, final_video_path, error_message, "
-            "created_at, started_at, completed_at FROM tasks "
-            "ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
-            (limit, offset),
+            "SELECT id, url, title, duration_seconds, status, current_stage, final_video_path, error_message, "
+            "history_direction(asr_language, target_language, url) AS direction, "
+            f"created_at, started_at, completed_at FROM tasks{where} ORDER BY {order} LIMIT ? OFFSET ?",
+            (*params, limit, offset),
         ).fetchall()
-    return [dict(row) for row in rows]
+    return {"tasks": [dict(row) for row in rows], "total": total, "active_total": active}
+
+
+def list_tasks(limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
+    return task_history_page(limit, offset)["tasks"]
 
 
 def count_tasks() -> int:
@@ -149,6 +205,7 @@ def get_task(task_id: str) -> dict[str, Any] | None:
             (task_id,),
         ).fetchall()
     result = dict(task)
+    result["enhance_dubbing_audio"] = normalize_dubbing_enhance_mode(result.get("enhance_dubbing_audio"))
     result["stages"] = [dict(stage) for stage in stages]
     return result
 
@@ -246,7 +303,7 @@ def reset_single_stage_for_rerun(task_id: str, stage_name: str) -> None:
 # Whitelist of columns that may be written via update_task / update_stage.
 # Prevents accidental injection of untrusted keys into the dynamic SQL.
 _TASK_WRITABLE_FIELDS = frozenset({
-    "url", "title", "status", "current_stage", "session_path", "final_video_path",
+    "url", "title", "duration_seconds", "status", "current_stage", "session_path", "final_video_path",
     "error_message", "started_at", "completed_at", "asr_language", "target_language",
     "add_subtitles", "enhance_dubbing_audio", "asr_model", "stop_requested", "translate_mode",
     "validate_translation", "tts_mode", "translate_provider_id", "translation_glossary", "translation_terms",
@@ -264,6 +321,9 @@ def update_task(task_id: str, **fields: Any) -> None:
     unknown = set(fields) - _TASK_WRITABLE_FIELDS
     if unknown:
         raise ValueError(f"Unknown task fields: {sorted(unknown)}")
+    if "enhance_dubbing_audio" in fields:
+        fields = dict(fields)
+        fields["enhance_dubbing_audio"] = normalize_dubbing_enhance_mode(fields["enhance_dubbing_audio"])
     assignments = ", ".join(f"{key} = ?" for key in fields)
     values = list(fields.values()) + [task_id]
     with connect() as conn:

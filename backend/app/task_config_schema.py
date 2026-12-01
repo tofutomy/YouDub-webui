@@ -24,7 +24,7 @@ DEFAULT_TASK_CONFIG: dict[str, Any] = {
     "asr_language": DEFAULT_ASR_LANGUAGE,
     "target_language": DEFAULT_TARGET_LANGUAGE,
     "add_subtitles": True,
-    "enhance_dubbing_audio": True,
+    "enhance_dubbing_audio": "standard",
     "translate_mode": "sentence",
     "validate_translation": False,
     "stop_after_translate": False,
@@ -346,14 +346,36 @@ def build_task_config_schema() -> dict[str, Any]:
                     "id": "enhance_dubbing_audio",
                     "key": "enhance_dubbing_audio",
                     "keys": ["enhance_dubbing_audio"],
-                    "type": "boolean",
+                    "type": "select",
                     "scope": "global",
                     "label": {"zh": "配音圆润与防炸修复", "en": "Smooth dubbing & de-clip audio"},
-                    "hint": {
-                        "zh": "混入背景音前自适应去削波、柔化刺耳频段并防破音，正常人声几乎无影响。",
-                        "en": "Adaptively de-clips, smooths harsh upper-mid grit, and limits peaks before BGM mixing without dulling clean voices.",
-                    },
-                    "default": True,
+                    "default": "standard",
+                    "options": [
+                        {
+                            "value": "off",
+                            "label": {"zh": "关闭", "en": "Off"},
+                            "description": {
+                                "zh": "不做额外润色与动态修复，保持原始配音轨直接与背景音混音。",
+                                "en": "Keep the raw dubbing track untouched and mix directly with BGM.",
+                            },
+                        },
+                        {
+                            "value": "standard",
+                            "label": {"zh": "标准（默认）", "en": "Standard (default)"},
+                            "description": {
+                                "zh": "按音频刺耳度自适应去削波、柔化刺耳频段并防破音，正常人声几乎无影响。",
+                                "en": "Adaptively de-clips, smooths harsh upper-mid grit, and limits peaks without dulling clean voices.",
+                            },
+                        },
+                        {
+                            "value": "strong",
+                            "label": {"zh": "强力", "en": "Strong"},
+                            "description": {
+                                "zh": "更强的防炸修复、暖润塑形与动态收敛，适合明显炸麦、毛躁或尖锐刺耳的音频。",
+                                "en": "Stronger de-clip/de-click repair, warmer EQ smoothing, and tighter peak control for harsh or clipped audio.",
+                            },
+                        },
+                    ],
                 },
             ],
         },

@@ -9,7 +9,7 @@ Submodules:
 """
 
 from .connection import ACTIVE_STATUSES, connect, now_iso
-from .migrations import backfill_titles_from_metadata, init_db
+from .migrations import backfill_task_metadata, backfill_titles_from_metadata, init_db
 from .settings import (
     VALID_FUNASR_USE_VLLM,
     get_funasr_settings,
@@ -32,6 +32,7 @@ from .tasks import (
     has_active_task,
     latest_task_id,
     list_tasks,
+    task_history_page,
     log_path,
     reset_failed_for_resume,
     reset_single_stage_for_rerun,
@@ -53,6 +54,7 @@ __all__ = [
     "ACTIVE_STATUSES",
     "VALID_FUNASR_USE_VLLM",
     "backfill_titles_from_metadata",
+    "backfill_task_metadata",
     "connect",
     "count_tasks",
     "create_task",
@@ -74,6 +76,7 @@ __all__ = [
     "init_db",
     "latest_task_id",
     "list_tasks",
+    "task_history_page",
     "list_translate_providers",
     "log_path",
     "now_iso",

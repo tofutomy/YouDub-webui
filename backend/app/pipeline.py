@@ -7,6 +7,7 @@ from time import monotonic
 from typing import Callable
 
 from . import database, worker
+from .adapters.ffmpeg import source_duration_seconds
 from .config import WORKFOLDER
 from .devices import device_plan_summary
 from .runtime_checks import validate_runtime_device
@@ -323,7 +324,8 @@ class PipelineRunner:
         self.artifacts.session = session
         self.artifacts.video_file = session / "media" / "video_source.mp4"
         title = (info.get("title") or "").strip() or None
-        database.update_task(self.task_id, session_path=str(session), title=title)
+        duration = source_duration_seconds(session, info.get("duration"))
+        database.update_task(self.task_id, session_path=str(session), title=title, duration_seconds=duration)
         self.stage_message("download", f"[{source.name}] {title or 'Downloaded'} -> {session}")
         if source.name == "youtube":
             from .adapters.youtube_assets import CAPTION, COVER
@@ -611,7 +613,7 @@ class PipelineRunner:
         self.stage_message("merge_audio", f"Dubbing -> {dubbing.name}, timings -> {timings.name}")
 
     def _merge_video(self, task: dict) -> None:
-        from .adapters.ffmpeg import merge_video
+        from .adapters.ffmpeg import merge_video, normalize_dubbing_enhance_mode
 
         session = _require(self.artifacts.session, "session")
         video_file = _require(self.artifacts.video_file, "video_file")
@@ -619,7 +621,7 @@ class PipelineRunner:
         bgm_file = _require(self.artifacts.bgm_file, "bgm_file")
         timings_file = _require(self.artifacts.timings_file, "timings_file")
         add_subtitles = task.get("add_subtitles") != 0
-        enhance_dubbing_audio = task.get("enhance_dubbing_audio") != 0
+        enhance_dubbing_audio = normalize_dubbing_enhance_mode(task.get("enhance_dubbing_audio"))
         self.artifacts.final_video = merge_video(
             video_file,
             dubbing_file,
@@ -630,7 +632,7 @@ class PipelineRunner:
             enhance_dubbing_audio=enhance_dubbing_audio,
         )
         size_mb = self.artifacts.final_video.stat().st_size / (1024 * 1024)
-        polish_tag = " +audio-polish" if enhance_dubbing_audio else ""
+        polish_tag = "" if enhance_dubbing_audio == "off" else f" +audio-polish:{enhance_dubbing_audio}"
         self.stage_message("merge_video", f"Final video: {self.artifacts.final_video} ({size_mb:.1f} MB{polish_tag})")
 
 

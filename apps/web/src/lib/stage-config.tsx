@@ -1,7 +1,7 @@
 "use client"
 
 import type { ReactNode } from "react"
-import type { StageConfig, Task, TaskConfigSchema, TranslateProvider } from "@/lib/api"
+import type { DubbingEnhanceMode, StageConfig, Task, TaskConfigSchema, TranslateProvider } from "@/lib/api"
 import {
   AsrModelSelect,
   DirectionSelect,
@@ -13,7 +13,7 @@ import {
   StopAfterTranslateCheckbox,
   TtsModeSelect,
   AddSubtitlesCheckbox,
-  EnhanceDubbingAudioCheckbox,
+  EnhanceDubbingAudioSelect,
   FilterFillersCheckbox,
   MergeShortSentencesCheckbox,
 } from "@/components/stage-config-fields"
@@ -26,12 +26,23 @@ import {
 
 export type { StageConfig }
 
+/** 将任务或本地缓存中的配音润色字段规整为 off / standard / strong 档位。 */
+export function normalizeDubbingEnhanceMode(value: unknown): DubbingEnhanceMode {
+  if (value === false || value === 0 || value === "off" || value === "false" || value === "0") {
+    return "off"
+  }
+  if (value === 2 || value === "strong" || value === "2") {
+    return "strong"
+  }
+  return "standard"
+}
+
 export const DEFAULT_STAGE_CONFIG: StageConfig = {
   asr_model: "",
   asr_language: DEFAULT_ASR_LANGUAGE,
   target_language: DEFAULT_TARGET_LANGUAGE,
   add_subtitles: true,
-  enhance_dubbing_audio: true,
+  enhance_dubbing_audio: "standard",
   translate_mode: "sentence",
   validate_translation: false,
   stop_after_translate: false,
@@ -53,7 +64,7 @@ export function configFromTask(task: Task, schema?: TaskConfigSchema | null): St
     asr_language: al,
     target_language: tl,
     add_subtitles: task.add_subtitles !== 0,
-    enhance_dubbing_audio: task.enhance_dubbing_audio !== 0,
+    enhance_dubbing_audio: normalizeDubbingEnhanceMode(task.enhance_dubbing_audio),
     translate_mode: task.translate_mode || "sentence",
     validate_translation: task.validate_translation === 1,
     stop_after_translate: task.stop_after_translate === 1,
@@ -244,8 +255,8 @@ export const STAGE_FIELDS: Record<string, StageFieldDef[]> = {
     {
       keys: ["enhance_dubbing_audio"],
       render: ({ config, onChange }) => (
-        <EnhanceDubbingAudioCheckbox
-          checked={config.enhance_dubbing_audio}
+        <EnhanceDubbingAudioSelect
+          value={config.enhance_dubbing_audio}
           onChange={(v) => onChange({ enhance_dubbing_audio: v })}
         />
       ),

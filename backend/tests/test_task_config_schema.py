@@ -58,7 +58,10 @@ def test_schema_covers_all_task_config_fields_and_dynamic_options(monkeypatch, t
     assert {"controllable_clone", "hifi_clone", "qwen3_xvec", "qwen3_icl"}.issubset(tts_values)
     assert by_id["add_subtitles"]["scope"] == "global"
     assert by_id["enhance_dubbing_audio"]["scope"] == "global"
-    assert by_id["enhance_dubbing_audio"]["default"] is True
+    assert by_id["enhance_dubbing_audio"]["type"] == "select"
+    assert by_id["enhance_dubbing_audio"]["default"] == "standard"
+    enhance_values = [opt["value"] for opt in by_id["enhance_dubbing_audio"]["options"]]
+    assert enhance_values == ["off", "standard", "strong"]
 
 
 def test_merge_short_sentences_persists_default_and_task_override(monkeypatch, tmp_path):
@@ -98,7 +101,27 @@ def test_validate_task_config_endpoint(monkeypatch, tmp_path):
     assert ok.json()["config"]["demucs_shifts"] == 3
     assert ok.json()["config"]["merge_short_sentences"] is False
     assert ok.json()["config"]["add_subtitles"] is False
-    assert ok.json()["config"]["enhance_dubbing_audio"] is False
+    assert ok.json()["config"]["enhance_dubbing_audio"] == "off"
+
+    strong_ok = client.post(
+        "/api/task-config/validate",
+        json={"enhance_dubbing_audio": "strong"},
+    )
+    assert strong_ok.status_code == 200
+    assert strong_ok.json()["config"]["enhance_dubbing_audio"] == "strong"
+
+    legacy_true = client.post(
+        "/api/task-config/validate",
+        json={"enhance_dubbing_audio": True},
+    )
+    assert legacy_true.status_code == 200
+    assert legacy_true.json()["config"]["enhance_dubbing_audio"] == "standard"
+
+    bad_enhance = client.post(
+        "/api/task-config/validate",
+        json={"enhance_dubbing_audio": "ultra"},
+    )
+    assert bad_enhance.status_code == 422
 
     bad_terms = client.post(
         "/api/task-config/validate",

@@ -2,6 +2,11 @@ import type { StageConfig } from "@/lib/api"
 
 export const SUPPORTED_DIRECTIONS = ["en-zh", "zh-en", "ja-zh"] as const
 export type Direction = (typeof SUPPORTED_DIRECTIONS)[number]
+export const directionLabelKeys: Record<Direction, string> = {
+  "en-zh": "localEnZh",
+  "zh-en": "localZhEn",
+  "ja-zh": "localJaZh",
+}
 
 export const DEFAULT_ASR_LANGUAGE = "en"
 export const DEFAULT_TARGET_LANGUAGE = "zh"

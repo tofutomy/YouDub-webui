@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from ..adapters.ffmpeg import source_duration_seconds
+
 from ..config import openai_defaults, ytdlp_defaults
 from ..stages import STAGES
 from .connection import connect, now_iso
@@ -101,6 +103,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE tasks ADD COLUMN firefox_profile TEXT")
         if "title" not in task_columns:
             conn.execute("ALTER TABLE tasks ADD COLUMN title TEXT")
+        if "duration_seconds" not in task_columns:
+            conn.execute("ALTER TABLE tasks ADD COLUMN duration_seconds REAL")
         if "asr_language" not in task_columns:
             conn.execute("ALTER TABLE tasks ADD COLUMN asr_language TEXT")
         if "target_language" not in task_columns:
@@ -108,7 +112,19 @@ def init_db() -> None:
         if "add_subtitles" not in task_columns:
             conn.execute("ALTER TABLE tasks ADD COLUMN add_subtitles INTEGER DEFAULT 1")
         if "enhance_dubbing_audio" not in task_columns:
-            conn.execute("ALTER TABLE tasks ADD COLUMN enhance_dubbing_audio INTEGER DEFAULT 1")
+            conn.execute("ALTER TABLE tasks ADD COLUMN enhance_dubbing_audio TEXT DEFAULT 'standard'")
+        # 迁移旧版整型/空值配音润色开关为档位字符串（0 -> off, 1/NULL -> standard, 2 -> strong）
+        conn.execute(
+            """
+            UPDATE tasks
+            SET enhance_dubbing_audio = CASE
+              WHEN enhance_dubbing_audio = 0 THEN 'off'
+              WHEN enhance_dubbing_audio = 2 THEN 'strong'
+              ELSE 'standard'
+            END
+            WHERE enhance_dubbing_audio IS NULL OR typeof(enhance_dubbing_audio) = 'integer'
+            """
+        )
         if "asr_model" not in task_columns:
             conn.execute("ALTER TABLE tasks ADD COLUMN asr_model TEXT")
         if "stop_requested" not in task_columns:
@@ -140,17 +156,32 @@ def init_db() -> None:
             conn.execute("ALTER TABLE task_stages ADD COLUMN progress INTEGER")
 
 
-def backfill_titles_from_metadata() -> None:
+def backfill_task_metadata() -> None:
     with connect() as conn:
         rows = conn.execute(
-            "SELECT id, session_path FROM tasks WHERE (title IS NULL OR title = '') AND session_path IS NOT NULL"
+            "SELECT id, session_path, duration_seconds FROM tasks WHERE session_path IS NOT NULL "
+            "AND (title IS NULL OR title = '' OR duration_seconds IS NULL)"
         ).fetchall()
     for row in rows:
-        info_path = Path(row["session_path"]) / "metadata" / "ytdlp_info.json"
-        if not info_path.exists():
-            continue
-        title = (json.loads(info_path.read_text(encoding="utf-8")).get("title") or "").strip()
-        if not title:
-            continue
-        with connect() as conn:
-            conn.execute("UPDATE tasks SET title = ? WHERE id = ?", (title, row["id"]))
+        session = Path(row["session_path"])
+        try:
+            info = json.loads((session / "metadata" / "ytdlp_info.json").read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            info = {}
+        if not isinstance(info, dict):
+            info = {}
+        title = info.get("title")
+        title = title.strip() if isinstance(title, str) else None
+        duration = row["duration_seconds"]
+        if duration is None:
+            duration = source_duration_seconds(session, info.get("duration"))
+        if duration is not None or title:
+            with connect() as conn:
+                conn.execute(
+                    "UPDATE tasks SET title = COALESCE(NULLIF(title, ''), ?), "
+                    "duration_seconds = COALESCE(duration_seconds, ?) WHERE id = ? AND session_path = ?",
+                    (title, duration, row["id"], row["session_path"]),
+                )
+
+
+backfill_titles_from_metadata = backfill_task_metadata

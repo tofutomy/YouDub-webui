@@ -4,12 +4,13 @@ from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
+from .adapters.ffmpeg import DubbingEnhanceMode, normalize_dubbing_enhance_mode
 from .glossary import GlossaryId, parse_custom_terms
 
 _CLEAR_ON_NULL = frozenset({"asr_model", "tts_mode", "translate_provider_id", "demucs_model",
                             "translation_glossary", "translation_terms"})
 _EMPTY_TO_NONE = frozenset({"asr_model", "translate_mode", "tts_mode", "translate_provider_id", "demucs_model"})
-_BOOL_TO_INT = frozenset({"add_subtitles", "enhance_dubbing_audio", "validate_translation", "stop_after_translate", "filter_fillers", "merge_short_sentences"})
+_BOOL_TO_INT = frozenset({"add_subtitles", "validate_translation", "stop_after_translate", "filter_fillers", "merge_short_sentences"})
 
 
 class TaskConfig(BaseModel):
@@ -17,7 +18,7 @@ class TaskConfig(BaseModel):
     asr_language: str | None = None
     target_language: str | None = None
     add_subtitles: bool | None = None
-    enhance_dubbing_audio: bool | None = None
+    enhance_dubbing_audio: DubbingEnhanceMode | None = None
     translate_mode: str | None = None
     validate_translation: bool | None = None
     tts_mode: str | None = None
@@ -29,6 +30,14 @@ class TaskConfig(BaseModel):
     merge_short_sentences: bool | None = None
     demucs_model: str | None = None
     demucs_shifts: int | None = None
+
+    @field_validator("enhance_dubbing_audio", mode="before")
+    @classmethod
+    def validate_enhance_dubbing_audio(cls, value: Any) -> DubbingEnhanceMode | None:
+        # 兼容旧版布尔/整型开关（True/1 -> standard, False/0 -> off）与新版档位字符串
+        if value is None:
+            return None
+        return normalize_dubbing_enhance_mode(value, strict=True)
 
     @field_validator("translation_terms")
     @classmethod
@@ -64,7 +73,7 @@ class TaskConfig(BaseModel):
             asr_language=task.get("asr_language"),
             target_language=task.get("target_language"),
             add_subtitles=task.get("add_subtitles") != 0,
-            enhance_dubbing_audio=task.get("enhance_dubbing_audio") != 0,
+            enhance_dubbing_audio=normalize_dubbing_enhance_mode(task.get("enhance_dubbing_audio")),
             translate_mode=task.get("translate_mode"),
             validate_translation=bool(task.get("validate_translation")),
             tts_mode=task.get("tts_mode"),

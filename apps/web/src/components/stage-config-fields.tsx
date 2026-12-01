@@ -2,7 +2,7 @@
 
 import { useId } from "react"
 import { useI18n } from "@/lib/i18n"
-import { SUPPORTED_DIRECTIONS, type Direction } from "@/lib/directions"
+import { SUPPORTED_DIRECTIONS, directionLabelKeys, type Direction } from "@/lib/directions"
 import { Label } from "@/components/ui/label"
 import {
   Select,
@@ -58,11 +58,6 @@ export type { Direction }
 
 export function DirectionSelect({ id = "direction", value, onChange }: DirectionSelectProps) {
   const { t } = useI18n()
-  const directionLabels: Record<Direction, string> = {
-    "en-zh": t.home.localEnZh,
-    "zh-en": t.home.localZhEn,
-    "ja-zh": t.home.localJaZh,
-  }
   return (
     <div className="space-y-2">
       <Label htmlFor={id}>{t.home.localDirectionLabel}</Label>
@@ -72,7 +67,7 @@ export function DirectionSelect({ id = "direction", value, onChange }: Direction
         </SelectTrigger>
         <SelectContent>
           {SUPPORTED_DIRECTIONS.map((direction) => (
-            <SelectItem key={direction} value={direction}>{directionLabels[direction]}</SelectItem>
+            <SelectItem key={direction} value={direction}>{t.home[directionLabelKeys[direction]]}</SelectItem>
           ))}
         </SelectContent>
       </Select>
@@ -293,28 +288,48 @@ export function AddSubtitlesCheckbox({ checked, onChange }: AddSubtitlesCheckbox
   )
 }
 
-/* ── Enhance Dubbing Audio Checkbox ── */
+/* ── Enhance Dubbing Audio Select ── */
 
-interface EnhanceDubbingAudioCheckboxProps {
-  checked: boolean
-  onChange: (checked: boolean) => void
+interface EnhanceDubbingAudioSelectProps {
+  id?: string
+  value: string
+  onChange: (value: "off" | "standard" | "strong") => void
 }
 
-/** 混入背景音前的配音圆润与防炸修复开关（兜底渲染器，Schema 未加载时使用）。 */
-export function EnhanceDubbingAudioCheckbox({ checked, onChange }: EnhanceDubbingAudioCheckboxProps) {
+/** 混入背景音前的配音圆润与防炸修复档位选择（兜底渲染器，Schema 未加载时使用）。 */
+export function EnhanceDubbingAudioSelect({
+  id = "enhance-dubbing-audio",
+  value,
+  onChange,
+}: EnhanceDubbingAudioSelectProps) {
   const { t } = useI18n()
+  // 根据当前档位展示对应的听感与适用场景说明
+  const desc =
+    value === "off"
+      ? t.home.enhanceDubbingAudioOffDesc
+      : value === "strong"
+        ? t.home.enhanceDubbingAudioStrongDesc
+        : t.home.enhanceDubbingAudioStandardDesc
   return (
-    <div className="space-y-1">
-      <label className="flex cursor-pointer items-center gap-2 text-sm">
-        <input
-          type="checkbox"
-          className="size-4 rounded border-gray-300"
-          checked={checked}
-          onChange={(e) => onChange(e.target.checked)}
-        />
-        {t.home.enhanceDubbingAudio}
-      </label>
-      <p className="text-xs text-muted-foreground">{t.home.enhanceDubbingAudioHelp}</p>
+    <div className="space-y-2">
+      <Label htmlFor={id}>{t.home.enhanceDubbingAudio}</Label>
+      <Select
+        value={value}
+        onValueChange={(v) => {
+          const next = v === "off" || v === "strong" ? v : "standard"
+          onChange(next)
+        }}
+      >
+        <SelectTrigger id={id} className="h-10">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="off">{t.home.enhanceDubbingAudioOff}</SelectItem>
+          <SelectItem value="standard">{t.home.enhanceDubbingAudioStandard}</SelectItem>
+          <SelectItem value="strong">{t.home.enhanceDubbingAudioStrong}</SelectItem>
+        </SelectContent>
+      </Select>
+      <p className="text-xs text-muted-foreground">{desc}</p>
     </div>
   )
 }

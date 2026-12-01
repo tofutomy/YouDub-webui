@@ -14,6 +14,7 @@ import {
   uploadLocalTask,
 } from "@/lib/api"
 import { useI18n } from "@/lib/i18n"
+import { SUPPORTED_DIRECTIONS, directionLabelKeys } from "@/lib/directions"
 import { statusBadgeClass } from "@/lib/status"
 import { AppHeader } from "@/components/app-header"
 import {
@@ -24,6 +25,7 @@ import { useTaskConfigSchema } from "@/hooks/use-task-config-schema"
 import {
   DEFAULT_STAGE_CONFIG,
   STAGE_FIELDS,
+  normalizeDubbingEnhanceMode,
 } from "@/lib/stage-config"
 import type { StageConfig } from "@/lib/api"
 import { Badge } from "@/components/ui/badge"
@@ -53,16 +55,15 @@ const STRING_CONFIG_KEYS: (keyof StageConfig)[] = [
 ]
 const BOOLEAN_CONFIG_KEYS: (keyof StageConfig)[] = [
   "add_subtitles",
-  "enhance_dubbing_audio",
   "validate_translation",
   "stop_after_translate",
   "filter_fillers",
   "merge_short_sentences",
 ]
 
-function isActive(status: string) {
-  return status === "queued" || status === "running"
-}
+const PAGE_SIZE = 10
+const DEFAULT_FILTERS = { q: "", status: "", stage: "", direction: "", sort: "newest" }
+const TASK_STATUSES = ["queued", "running", "succeeded", "failed"]
 
 function formatTime(value: string | null) {
   if (!value) return ""
@@ -71,12 +72,16 @@ function formatTime(value: string | null) {
   return date.toLocaleString()
 }
 
-function shortUrl(url: string) {
-  return url.replace(/^https?:\/\/(www\.)?/, "")
+function formatDuration(seconds: number) {
+  const total = Math.round(seconds)
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor(total / 60) % 60
+  const remainder = String(total % 60).padStart(2, "0")
+  return hours ? `${hours}:${String(minutes).padStart(2, "0")}:${remainder}` : `${minutes}:${remainder}`
 }
 
-function activeCount(tasks: TaskSummary[]) {
-  return tasks.filter((t) => isActive(t.status)).length
+function shortUrl(url: string) {
+  return url.replace(/^https?:\/\/(www\.)?/, "")
 }
 
 function defaultConfigFromStorage(
@@ -100,6 +105,10 @@ function defaultConfigFromStorage(
     for (const key of BOOLEAN_CONFIG_KEYS) {
       const field = record[key]
       if (typeof field === "boolean") nextRecord[key] = field
+    }
+    // 兼容旧版 localStorage 中保存的布尔值开关（true -> standard, false -> off）
+    if ("enhance_dubbing_audio" in record) {
+      next.enhance_dubbing_audio = normalizeDubbingEnhanceMode(record.enhance_dubbing_audio)
     }
     const demucsShifts = record.demucs_shifts
     next.demucs_shifts = typeof demucsShifts === "number" && Number.isFinite(demucsShifts)
@@ -170,13 +179,25 @@ export default function Home() {
     }, 0)
     return () => window.clearTimeout(restore)
   }, [schema, userEdited])
-  const [tasks, setTasks] = useState<TaskSummary[]>([])
+  const [filters, setFilters] = useState(DEFAULT_FILTERS)
+  const [refresh, setRefresh] = useState(0)
+  const [history, setHistory] = useState<{ key: string; tasks: TaskSummary[]; total: number; active: number } | null>(null)
+  const [historyError, setHistoryError] = useState<{ key: string; message: string } | null>(null)
   const [error, setError] = useState("")
   const [submitting, setSubmitting] = useState(false)
   const [defaultConfigSaved, setDefaultConfigSaved] = useState(false)
-  const pageSize = 10
   const [page, setPage] = useState(1)
-  const [total, setTotal] = useState(0)
+  const historyKey = JSON.stringify([filters, page])
+  const result = history?.key === historyKey ? history : null
+  const listError = historyError?.key === historyKey ? historyError.message : ""
+  const total = result?.total ?? 0
+  const tasks = result?.tasks ?? []
+  const hasFilters = Boolean(filters.q || filters.stage || filters.status || filters.direction)
+
+  function changeFilters(patch: Partial<typeof filters>) {
+    setFilters((current) => ({ ...current, ...patch }))
+    setPage(1)
+  }
 
   function updateConfig(patch: Partial<StageConfig>) {
     setUserEdited(true)
@@ -187,28 +208,38 @@ export default function Home() {
   useEffect(() => {
     let cancelled = false
 
-    const loadPage = async (p: number) => {
-      const offset = (p - 1) * pageSize
+    let timer: number
+    const loadPage = async () => {
       try {
-        const { tasks: list, total: t } = await listTasks(pageSize, offset)
-        if (!cancelled) { setTasks(list); setTotal(t) }
+        const data = await listTasks(PAGE_SIZE, (page - 1) * PAGE_SIZE, filters)
+        if (cancelled) return
+        const lastPage = Math.max(1, Math.ceil(data.total / PAGE_SIZE))
+        if (page > lastPage) {
+          setPage(lastPage)
+          return
+        }
+        setHistory({ key: historyKey, tasks: data.tasks, total: data.total, active: data.active_total })
+        setHistoryError(null)
       } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : t.home.loadError)
+        if (cancelled) return
+        setHistoryError({ key: historyKey, message: err instanceof Error ? err.message : t.home.loadError })
       }
+      timer = window.setTimeout(loadPage, 2000)
     }
+    timer = window.setTimeout(loadPage, filters.q ? 200 : 0)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [filters, historyKey, page, refresh, t.home.loadError])
 
-    loadPage(page)
+  useEffect(() => {
+    let cancelled = false
     getTranslateProviders()
       .then((resp) => { if (!cancelled) setProviderOptions(resp.providers) })
       .catch(() => {})
-    if (page !== 1) return () => { cancelled = true }
-
-    const interval = window.setInterval(() => loadPage(1), 2000)
-    return () => {
-      cancelled = true
-      window.clearInterval(interval)
-    }
-  }, [page, t.home.loadError])
+    return () => { cancelled = true }
+  }, [])
 
   function selectLocalFile(event: ChangeEvent<HTMLInputElement>) {
     setError("")
@@ -242,10 +273,8 @@ export default function Home() {
       } else {
         await createTask(submittedUrl, config)
       }
-      const { tasks: list, total: t } = await listTasks(pageSize, 0)
-      setTasks(list)
-      setTotal(t)
       setPage(1)
+      setRefresh((value) => value + 1)
     } catch (err) {
       setError(err instanceof Error ? err.message : t.home.createError)
     } finally {
@@ -253,8 +282,8 @@ export default function Home() {
     }
   }
 
-  const queued = activeCount(tasks)
-  const totalPages = Math.max(1, Math.ceil(total / pageSize))
+  const queued = history?.active ?? 0
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
   const hasUrl = Boolean(youtubeUrl.trim() || bilibiliUrl.trim())
   const hasLocalFile = Boolean(localFile)
   const hasLocalPath = Boolean(localPath.trim())
@@ -404,12 +433,48 @@ export default function Home() {
 
         <Card>
           <CardHeader>
-            <CardTitle>{t.home.taskHistory} ({total})</CardTitle>
+            <CardTitle>{t.home.taskHistory}{result && ` (${total})`}</CardTitle>
+            <div className="mt-2 space-y-3">
+              <Input type="search" aria-label={t.home.searchTasks} placeholder={t.home.searchTasks}
+                value={filters.q} onChange={(event) => changeFilters({ q: event.target.value })} />
+              <div className="flex flex-wrap items-end gap-3">
+                {[
+                  { key: "status", label: t.home.filterStatus, options: [
+                    ["", t.home.allStatuses], ...TASK_STATUSES.map((s) => [s, statusLabel(s)]),
+                  ] },
+                  { key: "stage", label: t.home.filterStage, options: [
+                    ["", t.home.allStages], ...Object.entries(t.stages),
+                  ] },
+                  { key: "direction", label: t.home.localDirectionLabel, options: [
+                    ["", t.home.allDirections],
+                    ...SUPPORTED_DIRECTIONS.map((d) => [d, t.home[directionLabelKeys[d]]]),
+                  ] },
+                  { key: "sort", label: t.home.sortTasks, options: [
+                    ["newest", t.home.newest], ["oldest", t.home.oldest],
+                    ["finished", t.home.lastFinished], ["title", t.home.byTitle],
+                    ["longest", t.home.longest], ["shortest", t.home.shortest],
+                  ] },
+                ].map(({ key, label, options }) => (
+                  <div key={key} className="flex flex-col gap-1 text-xs text-muted-foreground">
+                    <label htmlFor={`history-${key}`}>{label}</label>
+                    <select id={`history-${key}`} className="h-8 rounded-lg border border-input bg-background px-2 text-sm text-foreground"
+                      value={filters[key as keyof typeof filters]}
+                      onChange={(event) => changeFilters({ [key]: event.target.value })}>
+                      {options.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+                    </select>
+                  </div>
+                ))}
+                {(hasFilters || filters.sort !== "newest") && (
+                  <Button variant="ghost" size="sm" onClick={() => changeFilters(DEFAULT_FILTERS)}>{t.home.resetView}</Button>
+                )}
+              </div>
+            </div>
           </CardHeader>
           <CardContent className="px-0">
-            {tasks.length === 0 ? (
+            {listError && <p role="alert" className="px-6 py-2 text-sm text-red-700">{listError}</p>}
+            {!result && listError ? null : tasks.length === 0 ? (
               <div className="px-6 py-12 text-center text-sm text-muted-foreground">
-                {t.home.empty}
+                {!result ? t.common.loading : hasFilters ? t.home.noMatches : t.home.empty}
               </div>
             ) : (
               <ul className="flex flex-col">
@@ -423,10 +488,16 @@ export default function Home() {
                         <p className="truncate text-left font-medium text-zinc-900">
                           {item.title || shortUrl(item.url)}
                         </p>
-                        <div className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
+                        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                           <Badge className={statusBadgeClass(item.status)}>{statusLabel(item.status)}</Badge>
-                          <span>{formatTime(item.created_at)}</span>
-                          {isActive(item.status) && item.current_stage ? (
+                          {item.direction && <span>{t.home[directionLabelKeys[item.direction]]}</span>}
+                          <span>{item.duration_seconds != null
+                            ? `${t.home.videoDuration} ${formatDuration(item.duration_seconds)}`
+                            : t.home.unknownDuration}</span>
+                          <span>{filters.sort === "finished" && item.completed_at
+                            ? `${t.task.completed} · ${formatTime(item.completed_at)}`
+                            : formatTime(item.created_at)}</span>
+                          {item.current_stage && item.current_stage !== "done" ? (
                             <span>· {stageLabel(item.current_stage)}</span>
                           ) : null}
                         </div>
@@ -438,7 +509,7 @@ export default function Home() {
               </ul>
             )}
             {totalPages > 1 && (
-              <div className="flex items-center justify-center gap-1 border-t border-border/60 px-6 py-3">
+              <div className="flex flex-wrap items-center justify-center gap-1 border-t border-border/60 px-6 py-3">
                 <Button
                   variant="ghost"
                   size="sm"

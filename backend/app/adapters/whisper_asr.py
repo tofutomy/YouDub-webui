@@ -314,13 +314,15 @@ def recognize_speech(vocals_file: Path, session: Path, language: str) -> Path:
 
     audio = AudioSegment.from_file(vocals_file)
     speech_clips = _speech_clip_timestamps(audio)
+    cues = read_session_cues(session) if language == "en" else []
+    caption_context = whisper_caption_recovery.has_caption_reference(cues, len(audio))
     model = _load_model()
     transcribe_kwargs = {
         "language": language,
         "word_timestamps": True,
         "verbose": False,
-        # 关闭跨窗口文本条件依赖，防止无人声/音乐幻觉向后续窗口滚雪球复读
-        "condition_on_previous_text": False,
+        # 有原字幕可以及时发现跨窗口复读，允许首轮利用上下文；局部复识别关闭。
+        "condition_on_previous_text": caption_context,
         # 对被 >= 2 秒静音包围的异常词片段触发内置静音跳过
         "hallucination_silence_threshold": _HALLUCINATION_SILENCE_THRESHOLD_S,
     }
@@ -336,15 +338,14 @@ def recognize_speech(vocals_file: Path, session: Path, language: str) -> Path:
     )
     segments = result.get("segments") or []
     turbo = os.getenv("WHISPER_MODEL", "large-v3-turbo") in {"turbo", "large-v3-turbo"}
-    if not segments and not turbo:
+    if not segments and not (turbo or caption_context):
         raise RuntimeError("Whisper did not return any segments.")
 
-    cues = read_session_cues(session) if language == "en" else []
     segments, recovery = _recover_window_gaps(
         model, vocals_file, audio, segments, language, cues=cues, check_voice=turbo,
     )
     caption_report = []
-    if cues and turbo:
+    if cues and (turbo or caption_context):
         segments, caption_report = whisper_caption_recovery.recover(
             model, audio, segments, cues, session / "media" / "video_source.mp4",
         )

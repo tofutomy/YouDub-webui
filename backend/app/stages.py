@@ -53,12 +53,12 @@ STAGES: tuple[StageSpec, ...] = (
     StageSpec(
         "split_audio",
         "Split audio",
-        outputs=("segments/vocals/*.wav",),
+        outputs=("segments/vocals/*.wav", "segments/vocals/*/*.wav"),
     ),
     StageSpec(
         "tts",
         "VoxCPM",
-        outputs=("segments/tts/*.wav",),
+        outputs=("segments/tts/*.wav", "segments/tts/*/*.wav"),
     ),
     StageSpec(
         "merge_audio",

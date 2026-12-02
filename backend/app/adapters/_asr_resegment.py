@@ -1,0 +1,607 @@
+"""基于词级时间戳与人声停顿的 ASR 句界重组。
+
+Whisper 等模型原生按约 4~6 秒字幕块输出 segments，经常在完整句子中间断开
+（甚至在段内已有句号的情况下跨过句号带走下一句开头几个词），或者在连贯口语中
+丢失标点。本模块利用词级时间戳把跨段残句重新拼回完整句子，并对超长句或无标点
+连续语音结合人声静音停顿和词法边界进行自然切分。
+"""
+
+from __future__ import annotations
+
+from bisect import bisect_right
+from pathlib import Path
+import re
+from typing import Any
+
+import numpy as np
+
+# 句末与次级标点集合
+_TERMINAL_PUNCT = frozenset(".!?。！？")
+_CLAUSE_STRONG_PUNCT = frozenset(";:；：")
+_CLAUSE_SOFT_PUNCT = frozenset(",，、")
+_CLOSING_WRAPPERS = "\"'”’)]}》」』】"
+_ATTACH_LEADING_PUNCT = frozenset(".,!?;:。，！？；：、%)]}'\"”’")
+
+# 常见英文缩写（末尾句点不视为句界）
+_EN_ABBREVIATIONS = frozenset({
+    "mr.", "mrs.", "ms.", "dr.", "prof.", "st.", "vs.", "etc.",
+    "e.g.", "i.e.", "fig.", "no.", "vol.", "approx.", "jr.", "sr.",
+    "u.s.", "u.k.", "a.m.", "p.m.", "v.",
+})
+
+# 英文禁止留在前句末尾的悬空词（会造成明显的句中硬断）
+_EN_DETERMINERS = frozenset({
+    "a", "an", "the", "my", "your", "his", "her", "its", "our", "their",
+    "this", "that", "these", "those", "some", "any", "every", "each",
+    "no", "another", "such", "whose",
+})
+_EN_PREPOSITIONS = frozenset({
+    "of", "in", "on", "to", "for", "with", "from", "at", "by", "about",
+    "into", "onto", "through", "within", "between", "among", "under",
+    "over", "above", "below", "without", "against", "toward", "towards",
+    "during", "including", "regarding", "per", "than", "as",
+})
+_EN_CONJUNCTIONS = frozenset({
+    "and", "or", "but", "so", "because", "if", "when", "whenever",
+    "where", "while", "although", "though", "unless", "until", "since",
+    "whether", "which", "who", "whom",
+})
+_EN_AUX_AND_MODIFIERS = frozenset({
+    "is", "are", "was", "were", "be", "been", "being", "am",
+    "will", "would", "can", "could", "shall", "should", "may", "might", "must",
+    "have", "has", "had", "do", "does", "did",
+    "don't", "doesn't", "didn't", "won't", "wouldn't", "can't", "couldn't",
+    "shouldn't", "haven't", "hasn't", "hadn't", "isn't", "aren't", "wasn't", "weren't",
+    "going", "gonna", "wanna", "gotta", "trying", "want", "need", "able",
+    "not", "very", "really", "pretty", "super", "kind", "sort", "just",
+    "also", "only", "even", "still", "already", "more", "most", "less",
+    "all", "both", "like", "got", "get", "getting", "make", "making",
+    "take", "taking", "give", "giving", "keep", "keeping", "let", "let's",
+    "i'm", "you're", "we're", "they're", "he's", "she's", "it's", "that's", "there's",
+    "i've", "you've", "we've", "they've", "i'll", "you'll", "we'll", "they'll",
+    "i'd", "you'd", "we'd", "they'd", "i", "we", "you", "they", "he", "she",
+})
+
+# 英文固定短语：禁止在两词中间断开
+_EN_TIGHT_BIGRAMS = frozenset({
+    ("kind", "of"), ("sort", "of"), ("lot", "of"), ("lots", "of"), ("out", "of"),
+    ("going", "to"), ("want", "to"), ("need", "to"), ("have", "to"), ("has", "to"),
+    ("had", "to"), ("able", "to"), ("used", "to"), ("trying", "to"), ("order", "to"),
+    ("supposed", "to"), ("how", "to"), ("as", "well"), ("well", "as"),
+    ("you", "know"), ("i", "mean"), ("of", "course"), ("for", "example"),
+    ("for", "instance"), ("at", "least"), ("at", "all"), ("in", "fact"),
+    ("right", "now"), ("up", "to"), ("a", "lot"), ("a", "bit"), ("a", "little"),
+    ("a", "few"), ("each", "other"), ("no", "matter"), ("so", "far"),
+})
+
+# 英文自然新句/从句起始词
+_EN_STRONG_STARTERS = frozenset({
+    "so", "now", "but", "however", "also", "then", "because", "although",
+    "though", "while", "whereas", "otherwise", "instead", "basically",
+    "actually", "honestly", "anyways", "anyway", "additionally", "furthermore",
+    "meanwhile", "obviously", "personally", "ultimately", "unfortunately",
+    "fortunately", "specifically", "especially", "next", "first", "second",
+    "third", "finally", "lastly", "overall", "plus", "besides",
+})
+_EN_CLAUSE_STARTERS = frozenset({
+    "and", "or", "if", "when", "whenever", "where", "which", "unless",
+    "until", "before", "after", "since", "once", "even", "maybe", "perhaps",
+})
+_EN_SUBJECT_STARTERS = frozenset({
+    "this", "that", "that's", "there", "there's", "it", "it's", "they",
+    "they're", "we", "we're", "you", "you're", "i", "i'm", "i've", "i'd",
+    "he", "she", "here", "here's", "one", "another",
+})
+
+# 切分与重组参数（毫秒 / 词数）
+_MAX_JOIN_GAP_MS = 1500        # 超过该静音间隔视为新段落，不跨静音拼句
+_HARD_PAUSE_SPLIT_MS = 1200    # 重组块内部词间静音超过此值视为强断句边界
+_DANGLING_PAUSE_SPLIT_MS = 1800  # 左词为悬空尾词时提高强断静音门槛，避免把主播想词停顿劈开
+_TURN_BOUNDARY_TOLERANCE_MS = 400  # 字幕换人标记（>>）匹配到边界的容差
+_SOFT_MAX_DURATION_MS = 13000  # 已有句末标点的完整句超过此时长才考虑内部拆分
+_SOFT_MAX_WORDS = 45           # 完整句超过此词数才考虑内部拆分
+_UNPUNCT_MAX_DURATION_MS = 11000  # 无标点长流拆分的上限时长
+_UNPUNCT_MAX_WORDS = 36           # 无标点长流拆分的上限词数
+_MIN_CHUNK_DURATION_MS = 2400  # 拆分后前半段最小时长
+_MIN_CHUNK_WORDS = 6           # 拆分后前半段最小词数
+_MIN_TAIL_DURATION_MS = 2000   # 避免在末尾留下过短尾巴
+_MIN_TAIL_WORDS = 5
+_IDEAL_CHUNK_DURATION_MS = 7000
+
+_MULTI_SPACE_RE = re.compile(r"\s{2,}")
+
+
+def _is_cjk_char(ch: str) -> bool:
+    code = ord(ch)
+    return (
+        0x3400 <= code <= 0x9FFF
+        or 0xF900 <= code <= 0xFAFF
+        or 0x3040 <= code <= 0x30FF
+        or 0xAC00 <= code <= 0xD7AF
+    )
+
+
+def _compact(text: str) -> str:
+    """去除所有空白字符，用于校验词序列还原的文本与原文一致。"""
+    return "".join(ch for ch in text if not ch.isspace())
+
+
+def _normalize_word_token(word: str) -> str:
+    """提取小写词干（去掉前后标点与引号），用于英文词法边界判断。"""
+    cleaned = word.strip().replace("’", "'").replace("‘", "'")
+    cleaned = cleaned.strip("\"'”’“()[]{}.,!?;:。，！？；：、")
+    return cleaned.casefold()
+
+
+def _speaker(utterance: dict[str, Any]) -> str | None:
+    speaker = utterance.get("speaker")
+    additions = utterance.get("additions")
+    if isinstance(additions, dict):
+        speaker = additions.get("speaker", speaker)
+    return None if speaker is None else str(speaker)
+
+
+def _join_words_text(words: list[dict[str, Any]], language: str) -> str:
+    """无损拼接词列表为自然文本，保留小数（1.0）、域名（Maxroll.GG）和缩写（I'm）。"""
+    if not words:
+        return ""
+    # 判断是否属于 Whisper 风格（词文本自身携带前导空格）
+    has_leading_space = any(
+        isinstance(w.get("text"), str) and w["text"] and w["text"][0].isspace()
+        for w in words[1:]
+    )
+    parts: list[str] = []
+    for idx, word in enumerate(words):
+        raw = str(word.get("text") or "")
+        if not raw:
+            continue
+        if idx == 0:
+            parts.append(raw.lstrip())
+            continue
+        if has_leading_space:
+            # Whisper 风格：非空格开头（如 .0 / .GG / 're / %）直接紧贴前词
+            if raw[0].isspace() or raw[0] in _ATTACH_LEADING_PUNCT or raw[0] == "-":
+                parts.append(raw)
+            else:
+                prev_tail = parts[-1][-1] if parts and parts[-1] else ""
+                if (not prev_tail
+                        or prev_tail.isspace()
+                        or prev_tail in "([{\"'“/-"
+                        or _is_cjk_char(prev_tail)
+                        or _is_cjk_char(raw[0])):
+                    parts.append(raw)
+                else:
+                    parts.append(" " + raw)
+        else:
+            token = raw.strip()
+            if not token:
+                continue
+            prev_tail = parts[-1][-1] if parts and parts[-1] else ""
+            if (not prev_tail
+                    or token[0] in _ATTACH_LEADING_PUNCT
+                    or prev_tail in "([{\"'“/-"
+                    or (language in {"zh", "ja"} and (_is_cjk_char(prev_tail) or _is_cjk_char(token[0])))):
+                parts.append(token)
+            else:
+                parts.append(" " + token)
+    return _MULTI_SPACE_RE.sub(" ", "".join(parts)).strip()
+
+
+def _has_valid_words(utterance: dict[str, Any], language: str) -> bool:
+    """校验 utterance 的词级时间戳可用且不会丢失原文标点或字符。"""
+    words = utterance.get("words")
+    if not isinstance(words, list) or not words:
+        return False
+    text = (utterance.get("text") or "").strip()
+    if not text:
+        return False
+    for w in words:
+        if not isinstance(w, dict):
+            return False
+        if "text" not in w or "start_time" not in w or "end_time" not in w:
+            return False
+    rebuilt = _join_words_text(words, language)
+    return bool(rebuilt) and _compact(rebuilt) == _compact(text)
+
+
+def _ends_with_terminal_punct(text: str, next_text: str = "") -> bool:
+    """判断文本末尾是否为真正的句末标点，排除小数、域名、省略号与常见缩写。"""
+    stripped = text.strip().rstrip(_CLOSING_WRAPPERS)
+    if not stripped or stripped[-1] not in _TERMINAL_PUNCT:
+        return False
+    if stripped[-1] != ".":
+        return True
+    # 后词紧贴（无前导空格）说明点号属于小数、版本号或域名内部
+    if next_text and not next_text[0].isspace():
+        return False
+    # 省略号后接小写词视为句内停顿而非句末
+    if stripped.endswith(".."):
+        nxt_clean = next_text.strip()
+        if nxt_clean and nxt_clean[0].islower():
+            return False
+        return True
+    # 排除常见英文缩写（如 Mr. / Dr. / vs. / etc. / U.S.）
+    last_token = stripped.rsplit(None, 1)[-1].casefold()
+    if last_token in _EN_ABBREVIATIONS:
+        return False
+    # 单字母缩写（如 "U." 后接 "S." 或大写专名）
+    if len(last_token) == 2 and last_token[0].isalpha() and stripped[-2].isupper():
+        nxt_clean = next_text.strip()
+        if nxt_clean and nxt_clean[0].isupper():
+            return False
+    return True
+
+
+def _is_word_terminal(words: list[dict[str, Any]], index: int) -> bool:
+    """判断词列表中第 index 个词是否构成真正的句末边界。"""
+    cur = str(words[index].get("text") or "")
+    nxt = str(words[index + 1].get("text") or "") if index + 1 < len(words) else ""
+    return _ends_with_terminal_punct(cur, nxt)
+
+
+class _VocalPauseIndex:
+    """按需加载人声轨 RMS 能量包络，查询词边界附近的真实静音停顿时长。"""
+
+    def __init__(self, vocals_file: Path | None):
+        self._vocals_file = vocals_file
+        self._loaded = False
+        self._silent: np.ndarray | None = None
+
+    def _ensure_loaded(self) -> None:
+        if self._loaded:
+            return
+        self._loaded = True
+        if self._vocals_file is None or not self._vocals_file.is_file():
+            return
+        try:
+            import soundfile as sf
+        except ImportError:
+            return
+        try:
+            with sf.SoundFile(self._vocals_file, "r") as handle:
+                sr = handle.samplerate
+                if sr <= 0 or handle.frames <= 0:
+                    return
+                step = max(1, round(sr * 0.01))  # 10ms 帧步长
+                # 每次读取 10 秒，避免大视频一次性占过多内存
+                block_frames = step * 1000
+                rms_chunks: list[np.ndarray] = []
+                while True:
+                    data = handle.read(block_frames, dtype="float32", always_2d=True)
+                    if not len(data):
+                        break
+                    mono = data.mean(axis=1)
+                    count = len(mono) // step
+                    if count <= 0:
+                        continue
+                    frames = mono[:count * step].reshape(count, step)
+                    rms_chunks.append(np.sqrt(np.mean(frames * frames, axis=1)))
+        except (OSError, RuntimeError, ValueError):
+            return
+        if not rms_chunks:
+            return
+        rms = np.concatenate(rms_chunks)
+        voiced = rms[rms > 0.002]
+        if voiced.size == 0:
+            return
+        ref = float(np.percentile(voiced, 70))
+        threshold = max(0.003, ref * 0.12)
+        self._silent = rms < threshold
+
+    def pause_ms(self, prev_end_ms: int, next_start_ms: int) -> int:
+        """测量边界附近与核心区重叠的最长连续静音段（毫秒）。"""
+        self._ensure_loaded()
+        if self._silent is None:
+            return 0
+        count = len(self._silent)
+        mid = (prev_end_ms + next_start_ms) // 2
+        lo = max(0, min(count - 1, (mid - 150) // 10))
+        hi = max(lo, min(count - 1, (mid + 150) // 10))
+        scan_lo = max(0, lo - 60)
+        scan_hi = min(count, hi + 60)
+        silent = self._silent
+        longest = 0
+        idx = scan_lo
+        while idx < scan_hi:
+            if not silent[idx]:
+                idx += 1
+                continue
+            run_start = idx
+            while idx < scan_hi and silent[idx]:
+                idx += 1
+            run_end = idx - 1
+            if run_end >= lo and run_start <= hi:
+                longest = max(longest, (run_end - run_start + 1) * 10)
+        return longest
+
+
+def _is_dangling_en_tail(word_text: str) -> bool:
+    """判断英文词是否属于不宜留在句尾的悬空词。"""
+    norm = _normalize_word_token(word_text)
+    return (
+        norm in _EN_DETERMINERS
+        or norm in _EN_PREPOSITIONS
+        or norm in _EN_CONJUNCTIONS
+        or norm in _EN_AUX_AND_MODIFIERS
+    )
+
+
+def _has_turn_near(turns: list[int], left_ms: int, right_ms: int) -> bool:
+    """判断换人标记是否落在 [left_ms, right_ms] 边界附近。"""
+    if not turns:
+        return False
+    lo = left_ms - _TURN_BOUNDARY_TOLERANCE_MS
+    hi = right_ms + _TURN_BOUNDARY_TOLERANCE_MS
+    pos = bisect_right(turns, lo - 1)
+    return pos < len(turns) and turns[pos] <= hi
+
+
+def _boundary_score(
+    words: list[dict[str, Any]],
+    index: int,
+    language: str,
+    target_ms: int,
+    pause_index: _VocalPauseIndex,
+    turns: list[int],
+) -> float:
+    """对在 words[index] 之后切分的自然程度打分，分越高越适合断句。"""
+    cur_word = words[index]
+    nxt_word = words[index + 1]
+    cur_raw = str(cur_word.get("text") or "")
+    nxt_raw = str(nxt_word.get("text") or "")
+    cur_stripped = cur_raw.strip().rstrip(_CLOSING_WRAPPERS)
+
+    score = 0.0
+
+    # 1. 绝不拆开紧贴词元（如 1 + .0、Maxroll + .GG、you + 're）
+    if nxt_raw and not nxt_raw[0].isspace() and any(
+        str(w.get("text") or "").startswith(" ") for w in words[1:min(len(words), 10)]
+    ):
+        score -= 200.0
+
+    # 2. 标点加分
+    if cur_stripped:
+        tail = cur_stripped[-1]
+        if _is_word_terminal(words, index):
+            score += 120.0
+        elif tail in _CLAUSE_STRONG_PUNCT:
+            score += 75.0
+        elif tail in _CLAUSE_SOFT_PUNCT:
+            score += 55.0
+
+    # 2.5 字幕换人标记（>>）落在词边界附近时给予高分引导
+    if _has_turn_near(turns, int(cur_word["end_time"]), int(nxt_word["start_time"])):
+        score += 95.0
+
+    # 3. 词间停顿 + 真实人声静音加分
+    word_gap = max(0, int(nxt_word["start_time"]) - int(cur_word["end_time"]))
+    audio_pause = pause_index.pause_ms(int(cur_word["end_time"]), int(nxt_word["start_time"]))
+    effective_pause = max(word_gap, audio_pause)
+    if effective_pause >= 180:
+        # 180ms~800ms 停顿映射为 20~90 分
+        score += min(90.0, 20.0 + (effective_pause - 180) * 0.115)
+
+    # 4. 英文词法边界：保护不可断尾词，奖励从句/新句起始词
+    if language == "en":
+        cur_norm = _normalize_word_token(cur_raw)
+        nxt_norm = _normalize_word_token(nxt_raw)
+        if (cur_norm, nxt_norm) in _EN_TIGHT_BIGRAMS:
+            score -= 150.0
+        if cur_norm in _EN_DETERMINERS:
+            score -= 120.0
+        elif cur_norm in _EN_PREPOSITIONS:
+            score -= 110.0
+        elif cur_norm in _EN_CONJUNCTIONS:
+            score -= 100.0
+        elif cur_norm in _EN_AUX_AND_MODIFIERS:
+            score -= 85.0
+
+        # 新句或从句起始词加分；如果刚好伴随真实停顿，置信度更高
+        if nxt_norm in _EN_STRONG_STARTERS:
+            score += 38.0 + (18.0 if effective_pause >= 180 else 0.0)
+        elif nxt_norm in _EN_CLAUSE_STARTERS:
+            score += 26.0 + (18.0 if effective_pause >= 180 else 0.0)
+        elif nxt_norm in _EN_SUBJECT_STARTERS and effective_pause >= 220:
+            score += 18.0
+
+    # 5. 时长均衡偏置（温和扣分，避免在同等边界下切出头重脚轻的片段）
+    chunk_dur = max(0, int(cur_word["end_time"]) - int(words[0]["start_time"]))
+    score -= abs(chunk_dur - target_ms) / 1000.0 * 4.0
+    return score
+
+
+def _split_long_word_chunk(
+    words: list[dict[str, Any]],
+    language: str,
+    pause_index: _VocalPauseIndex,
+    turns: list[int],
+    *,
+    has_terminal_end: bool,
+) -> list[list[dict[str, Any]]]:
+    """将超长句或无标点连续词流按最自然边界拆分为多个时长适中的片段。"""
+    max_dur = _SOFT_MAX_DURATION_MS if has_terminal_end else _UNPUNCT_MAX_DURATION_MS
+    max_words = _SOFT_MAX_WORDS if has_terminal_end else _UNPUNCT_MAX_WORDS
+
+    result: list[list[dict[str, Any]]] = []
+    remaining = words
+
+    while remaining:
+        total_dur = max(0, int(remaining[-1]["end_time"]) - int(remaining[0]["start_time"]))
+        if total_dur <= max_dur and len(remaining) <= max_words:
+            result.append(remaining)
+            break
+
+        # 确定目标切分时长：如果总量在 1~2 倍上限之间，尽量对半切避免留下过短尾段
+        if total_dur <= max_dur * 1.9:
+            target_ms = total_dur // 2
+        else:
+            target_ms = _IDEAL_CHUNK_DURATION_MS
+
+        # 在可行窗口内挑选综合得分最高的切点
+        start_ms = int(remaining[0]["start_time"])
+        end_ms = int(remaining[-1]["end_time"])
+        candidates: list[int] = []
+        fallback_candidates: list[int] = []
+        for idx in range(len(remaining) - 1):
+            left_words = idx + 1
+            right_words = len(remaining) - left_words
+            left_dur = int(remaining[idx]["end_time"]) - start_ms
+            right_dur = end_ms - int(remaining[idx + 1]["start_time"])
+            if left_words < _MIN_CHUNK_WORDS or left_dur < _MIN_CHUNK_DURATION_MS:
+                continue
+            if right_words < _MIN_TAIL_WORDS or right_dur < _MIN_TAIL_DURATION_MS:
+                continue
+            if left_dur <= max_dur + 2000 and left_words <= max_words + 6:
+                candidates.append(idx)
+            elif not candidates and left_dur <= max_dur + 5000:
+                fallback_candidates.append(idx)
+
+        pool = candidates or fallback_candidates
+        if not pool:
+            result.append(remaining)
+            break
+
+        best_idx = max(
+            pool,
+            key=lambda i: _boundary_score(remaining, i, language, target_ms, pause_index, turns),
+        )
+        result.append(remaining[:best_idx + 1])
+        remaining = remaining[best_idx + 1:]
+
+    return result
+
+
+def _split_word_run(
+    words: list[dict[str, Any]],
+    language: str,
+    pause_index: _VocalPauseIndex,
+    turns: list[int],
+) -> list[list[dict[str, Any]]]:
+    """先按句末标点与大静音切出完整句子，再对超长句/无标点流按自然边界细分。"""
+    if not words:
+        return []
+
+    raw_sentences: list[tuple[list[dict[str, Any]], bool]] = []
+    start = 0
+    for idx in range(len(words) - 1):
+        terminal = _is_word_terminal(words, idx)
+        word_gap = int(words[idx + 1]["start_time"]) - int(words[idx]["end_time"])
+        pause_threshold = (
+            _DANGLING_PAUSE_SPLIT_MS
+            if language == "en" and _is_dangling_en_tail(str(words[idx].get("text") or ""))
+            else _HARD_PAUSE_SPLIT_MS
+        )
+        if terminal or word_gap >= pause_threshold:
+            raw_sentences.append((words[start:idx + 1], terminal))
+            start = idx + 1
+    tail = words[start:]
+    if tail:
+        raw_sentences.append((tail, _is_word_terminal(tail, len(tail) - 1)))
+
+    chunks: list[list[dict[str, Any]]] = []
+    for sentence_words, has_terminal in raw_sentences:
+        chunks.extend(
+            _split_long_word_chunk(
+                sentence_words, language, pause_index, turns, has_terminal_end=has_terminal,
+            )
+        )
+    return chunks
+
+
+def _build_utterance(
+    words: list[dict[str, Any]],
+    template: dict[str, Any],
+    language: str,
+) -> dict[str, Any] | None:
+    text = _join_words_text(words, language)
+    if not text:
+        return None
+    start_time = int(words[0]["start_time"])
+    end_time = max(start_time, *(int(w["end_time"]) for w in words))
+    row: dict[str, Any] = {
+        "text": text,
+        "start_time": start_time,
+        "end_time": end_time,
+        "words": words,
+    }
+    for key in ("speaker", "additions"):
+        if key in template:
+            row[key] = template[key]
+    return row
+
+
+def resegment_utterances(
+    utterances: list[dict[str, Any]],
+    language: str = "en",
+    *,
+    turn_starts: list[int] | None = None,
+    vocals_file: Path | None = None,
+) -> list[dict[str, Any]]:
+    """对存在句中切分或超长无标点流的 utterances 按词级时间戳重新切句。
+
+    对于已经以句末标点干净闭合、且长度适中的单个 utterance，原样保留以避免
+    不必要的扰动；对于末尾无句末标点的连续段，合并词流后按句末标点、人声停顿
+    和英文词法边界重新切分。
+    """
+    if not utterances:
+        return utterances
+
+    turns = turn_starts or []
+    pause_index = _VocalPauseIndex(vocals_file)
+    result: list[dict[str, Any]] = []
+    idx = 0
+    total = len(utterances)
+
+    while idx < total:
+        current = utterances[idx]
+        if not _has_valid_words(current, language):
+            result.append(current)
+            idx += 1
+            continue
+
+        # 收集需要联合重组的连续段：前段未以句末标点结尾时，向后吸收同一说话人的后续段
+        run = [current]
+        while idx + 1 < total:
+            prev = run[-1]
+            nxt = utterances[idx + 1]
+            if not _has_valid_words(nxt, language):
+                break
+            if _ends_with_terminal_punct(prev.get("text") or ""):
+                break
+            gap = int(nxt["start_time"]) - int(prev["end_time"])
+            if gap > _MAX_JOIN_GAP_MS:
+                break
+            if _speaker(prev) != _speaker(nxt):
+                break
+            # 仅当字幕换人标记（>>）正好落在相邻两段边界附近时阻断跨段拼接
+            if _has_turn_near(turns, int(prev["end_time"]), int(nxt["start_time"])):
+                break
+            run.append(nxt)
+            idx += 1
+
+        idx += 1
+
+        # 单个已闭合且不过长的 utterance 保持原样，不改变原有干净句界
+        if len(run) == 1:
+            only = run[0]
+            dur = int(only["end_time"]) - int(only["start_time"])
+            wcount = len(only.get("words") or ())
+            ended = _ends_with_terminal_punct(only.get("text") or "")
+            if ended and dur <= _SOFT_MAX_DURATION_MS and wcount <= _SOFT_MAX_WORDS:
+                result.append(only)
+                continue
+            if not ended and dur <= _UNPUNCT_MAX_DURATION_MS and wcount <= _UNPUNCT_MAX_WORDS:
+                # 单段末尾无标点但已无后续可接（如静音后或片尾），若内部无句末标点也无需拆
+                words = only["words"]
+                if not any(_is_word_terminal(words, i) for i in range(len(words) - 1)):
+                    result.append(only)
+                    continue
+
+        combined_words = [w for item in run for w in item["words"]]
+        chunks = _split_word_run(combined_words, language, pause_index, turns)
+        for chunk in chunks:
+            built = _build_utterance(chunk, run[0], language)
+            if built is not None:
+                result.append(built)
+
+    return result

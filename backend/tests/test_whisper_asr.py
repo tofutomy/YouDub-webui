@@ -158,6 +158,7 @@ def _caption_recovery_fixture(tmp_path, monkeypatch, *, can_recover):
         if "clip_timestamps" in options:
             return {"segments": []}
         if isinstance(audio, str):
+            assert options["condition_on_previous_text"] is True
             return {"segments": original}
         assert options["condition_on_previous_text"] is False
         assert len(audio) < 30 * 16000

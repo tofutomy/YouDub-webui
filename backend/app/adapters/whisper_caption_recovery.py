@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left
+from collections.abc import Iterator
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 import logging
@@ -76,16 +77,25 @@ def _match(words: list[str], asr: list[tuple[int, str]], start: int, end: int) -
     return best
 
 
-def _suspect_regions(segments: list[dict], cues: list[Cue], duration: int) -> list[list[_Window]]:
-    # 有足够原字幕再比较。少量术语、标点和窗口边缘的时间差不触发重跑。
+def _reference_windows(cues: list[Cue], duration: int) -> Iterator[tuple[int, int, list[str]]]:
     reference = _caption_words(cues)
-    asr = _asr_words(segments)
-    groups: list[list[_Window]] = []
     for start in range(0, duration, _STEP):
         end = min(start + _WINDOW, duration)
         words = _words_in(reference, start, end)
-        if len(words) < _MIN_WORDS:
-            continue
+        if len(words) >= _MIN_WORDS:
+            yield start, end, words
+
+
+def has_caption_reference(cues: list[Cue], duration: int) -> bool:
+    """字幕词数达到局部复识别的要求时，首轮才使用跨窗口上下文。"""
+    return bool(cues) and next(_reference_windows(cues, duration), None) is not None
+
+
+def _suspect_regions(segments: list[dict], cues: list[Cue], duration: int) -> list[list[_Window]]:
+    # 少量术语、标点和窗口边缘的时间差不触发重跑。
+    asr = _asr_words(segments)
+    groups: list[list[_Window]] = []
+    for start, end, words in _reference_windows(cues, duration):
         match = _match(words, asr, start, end)
         if match >= _MIN_MATCH:
             continue

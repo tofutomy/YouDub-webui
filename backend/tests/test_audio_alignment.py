@@ -316,3 +316,96 @@ def test_vocals_continuous_speech_enables_bridging_and_avoids_compressing_next_l
     assert 0 <= second["actual_start_time"] - first["actual_end_time"] <= audio.BRIDGE_GAP_MS + 15
     # 后句前移后获得足够空间，不再被不必要地加速压缩。
     assert second["tempo"] == 1.0
+
+
+def test_joined_translation_distributes_extra_pause_at_complete_sentence_edges(monkeypatch, tmp_path):
+    tts = tmp_path / "tts"
+    tts.mkdir()
+    source = tmp_path / "source.mp4"
+    source.touch()
+    rate = 8000
+    for i, duration in enumerate((1400, 5000, 1000), 1):
+        sf.write(tts / f"{i:04d}.wav", _tone(duration, rate), rate)
+    draft = tmp_path / "translation.zh.json"
+    rows = [
+        {"start_time": 0, "end_time": 1600, "dst": "前一句"},
+        {"start_time": 1600, "end_time": 9000, "dst": "接回的完整句", "dubbing_joined": True},
+        {"start_time": 9000, "end_time": 10200, "dst": "后一句"},
+    ]
+    draft.write_text(json.dumps({"translation": rows}), encoding="utf-8")
+    monkeypatch.setattr(audio, "probe_video_duration", lambda _: 10.6)
+    monkeypatch.setattr(audio, "_detect_contiguous_boundaries", lambda *_: [False] * 3)
+
+    _, timings = audio.merge_tts_audio(draft, tts, tmp_path, video_file=source)
+    result = json.loads(timings.read_text(encoding="utf-8"))
+    first, joined, last = result["translation"]
+    assert result["anomalies"] == []
+    assert audio.MIN_STRETCH_TEMPO <= joined["tempo"] < 1
+    assert 400 <= joined["actual_start_time"] - first["actual_end_time"] <= 1600
+    assert 250 <= last["actual_start_time"] - joined["actual_end_time"] <= 1600
+
+
+def test_excess_pause_repair_respects_source_pause_and_keeps_following_waveform_fixed(monkeypatch, tmp_path):
+    tts = tmp_path / "tts"
+    tts.mkdir()
+    rate = 8000
+    for index, (duration, frequency) in enumerate(((1100, 300), (2000, 400), (1000, 600)), 1):
+        sf.write(tts / f"{index:04d}.wav", _tone(duration, rate, frequency), rate)
+    source = tmp_path / "source.mp4"
+    source.touch()
+    vocals = tmp_path / "vocals.wav"
+    sf.write(vocals, np.concatenate([_tone(5700, rate), np.zeros(4000), _tone(2000, rate)]), rate)
+    draft = tmp_path / "translation.zh.json"
+    rows = [
+        {"start_time": 0, "end_time": 1400, "dst": "前一句"},
+        {"start_time": 1450, "end_time": 5900, "dst": "当前要拉长的句子"},
+        {"start_time": 6100, "end_time": 7900, "dst": "固定起点的后句"},
+    ]
+    draft.write_text(json.dumps({"translation": rows}), encoding="utf-8")
+    monkeypatch.setattr(audio, "probe_video_duration", lambda _: 8.5)
+    with monkeypatch.context() as baseline:
+        baseline.setattr(audio, "_reduce_excess_pauses", lambda *_: [])
+        old_dub, old_timings = audio.merge_tts_audio(
+            draft, tts, tmp_path / "baseline", video_file=source, vocals_file=vocals,
+        )
+    new_dub, new_timings = audio.merge_tts_audio(
+        draft, tts, tmp_path / "adjusted", video_file=source, vocals_file=vocals,
+    )
+    before = json.loads(old_timings.read_text(encoding="utf-8"))
+    after = json.loads(new_timings.read_text(encoding="utf-8"))
+    assert after["anomalies"] == []
+    assert [row["dst"] for row in after["translation"]] == [row["dst"] for row in rows]
+    adjustment, = after["pause_adjustments"]
+    assert adjustment["sentence"] == 2
+    assert 480 <= adjustment["source_pause_ms"] <= 520
+    assert 0 < adjustment["delay_ms"] <= audio.MAX_LAG_MS
+    assert adjustment["added_voice_ms"] > 0
+    assert adjustment["source_pause_ms"] <= adjustment["gap_after_ms"] < adjustment["gap_before_ms"]
+    assert after["translation"][1]["tempo"] >= audio.MIN_STRETCH_TEMPO
+    assert after["translation"][2] == before["translation"][2]
+    anchor = round(after["translation"][2]["actual_start_time"] * rate / 1000)
+    assert np.array_equal(sf.read(old_dub, dtype="int16")[0][anchor:], sf.read(new_dub, dtype="int16")[0][anchor:])
+
+
+def test_excess_pause_repair_preserves_a_long_matching_source_pause(monkeypatch, tmp_path):
+    tts = tmp_path / "tts"
+    tts.mkdir()
+    rate = 8000
+    for index in (1, 2):
+        sf.write(tts / f"{index:04d}.wav", _tone(1000, rate), rate)
+    source = tmp_path / "source.mp4"
+    source.touch()
+    vocals = tmp_path / "vocals.wav"
+    sf.write(vocals, np.concatenate([_tone(1000, rate), np.zeros(3 * rate), _tone(1000, rate)]), rate)
+    draft = tmp_path / "translation.zh.json"
+    draft.write_text(json.dumps({"translation": [
+        {"start_time": 0, "end_time": 1000, "dst": "停顿前"},
+        {"start_time": 4000, "end_time": 5000, "dst": "停顿后"},
+    ]}), encoding="utf-8")
+    monkeypatch.setattr(audio, "probe_video_duration", lambda _: 5.5)
+
+    _, timings = audio.merge_tts_audio(draft, tts, tmp_path, video_file=source, vocals_file=vocals)
+    result = json.loads(timings.read_text(encoding="utf-8"))
+    first, second = result["translation"]
+    assert result["pause_adjustments"] == []
+    assert second["actual_start_time"] - first["actual_end_time"] == 3000

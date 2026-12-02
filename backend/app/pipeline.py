@@ -271,21 +271,25 @@ class PipelineRunner:
             self.artifacts.asr_fixed_file = _require_existing(session / "metadata" / "asr_fixed.json", "asr_fixed_file")
             return
         if stage == "translate":
+            from .adapters.openai_translate import get_translation_file
+
             source = get_source_for_task(task)
-            fix = session / "metadata" / f"translation.fix.{source.target_language}.json"
-            if fix.exists():
-                self.artifacts.translation_file = fix
-            else:
-                self.artifacts.translation_file = _require_existing(
-                    session / "metadata" / f"translation.{source.target_language}.json",
-                    "translation_file",
+            self.artifacts.translation_file = _require_existing(
+                get_translation_file(session, source.target_language), "translation_file",
+            )
+            return
+        if stage in ("split_audio", "tts"):
+            from .adapters.dubbing_translation import dubbing_segment_dir
+
+            translation = _require(self.artifacts.translation_file, "translation_file")
+            if stage == "split_audio":
+                self.artifacts.vocals_dir = _require_existing(
+                    dubbing_segment_dir(session, translation, "vocals"), "vocals_dir",
                 )
-            return
-        if stage == "split_audio":
-            self.artifacts.vocals_dir = _require_existing(session / "segments" / "vocals", "vocals_dir")
-            return
-        if stage == "tts":
-            self.artifacts.tts_dir = _require_existing(session / "segments" / "tts", "tts_dir")
+            else:
+                self.artifacts.tts_dir = _require_existing(
+                    dubbing_segment_dir(session, translation, "tts"), "tts_dir",
+                )
             return
         if stage == "merge_audio":
             self.artifacts.dubbing_file = _require_existing(session / "tmp" / "audio_dubbing.wav", "dubbing_file")

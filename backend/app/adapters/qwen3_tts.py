@@ -190,7 +190,9 @@ def generate_tts(
     progress_callback: Callable[[int, str], None] | None = None,
 ) -> Path:
     """按翻译结果逐句调用 Qwen3-TTS 生成克隆配音切片。"""
-    output_dir = session / "segments" / "tts"
+    from .dubbing_translation import dubbing_segment_dir
+
+    output_dir = dubbing_segment_dir(session, translation_file, "tts")
     output_dir.mkdir(parents=True, exist_ok=True)
     data = json.loads(translation_file.read_text(encoding="utf-8"))
     items = data["translation"]

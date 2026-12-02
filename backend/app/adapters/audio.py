@@ -30,11 +30,14 @@ CONTIGUOUS_LEAD_MS = 600
 BRIDGE_GAP_MS = 30
 MIN_STRETCH_TEMPO = 0.88
 MIN_STRETCH_GAIN_MS = 40
-ALIGNMENT_VERSION = 5
+EXCESS_DUBBING_PAUSE_MS = 1000
+ALIGNMENT_VERSION = 6
 
 
 def split_audio_by_translation(vocals_file: Path, translation_file: Path, session: Path) -> Path:
-    output_dir = session / "segments" / "vocals"
+    from .dubbing_translation import dubbing_segment_dir
+
+    output_dir = dubbing_segment_dir(session, translation_file, "vocals")
     output_dir.mkdir(parents=True, exist_ok=True)
     data = json.loads(translation_file.read_text(encoding="utf-8"))
     audio = AudioSegment.from_file(vocals_file)
@@ -254,6 +257,7 @@ def _detect_contiguous_boundaries(
 
 def _stretch_clip(
     clip: np.ndarray, source_rate: int, sample_rate: int, target_frames: int, max_frames: int,
+    *, min_tempo: float = MIN_STRETCH_TEMPO,
 ) -> tuple[np.ndarray, float] | None:
     """轻度放慢语音以缩减紧邻句之间的突兀静音；增益过小或超出硬边界时返回 None。"""
     natural = math.ceil(len(clip) * sample_rate / source_rate)
@@ -261,7 +265,7 @@ def _stretch_clip(
     if capped_target <= natural:
         return None
 
-    tempo = max(MIN_STRETCH_TEMPO, natural / capped_target)
+    tempo = max(min_tempo, natural / capped_target)
     if tempo >= 1.0:
         return None
     expected_frames = math.ceil(natural / tempo)
@@ -290,6 +294,93 @@ def _stretch_clip(
     return None
 
 
+def _source_pause_ms(vocals: sf.SoundFile, left: dict, right: dict) -> int | None:
+    measured = _vocal_boundary_pause_ms(vocals, left, right)
+    if measured is None:
+        return None
+    # 时间戳之间的间隔也保留，避免把长于测量窗的原片停顿压掉。
+    return max(measured, right["start_time"] - left["end_time"])
+
+
+def _reduce_excess_pauses(
+    audio_file: Path, vocals_file: Path, translation: list[dict],
+    placements: list[tuple[int, int] | None], windows: list[tuple[int, int, int]],
+) -> list[dict]:
+    """在已排好的后句锚点内，轻微拉长并延后前句。"""
+    try:
+        vocals = sf.SoundFile(vocals_file, "r")
+    except (OSError, RuntimeError):
+        return []
+
+    adjustments = []
+    with vocals, sf.SoundFile(audio_file, "r+") as output:
+        rate = output.samplerate
+        lag = round(MAX_LAG_MS * rate / 1000)
+        minimum_excess = round(EXCESS_DUBBING_PAUSE_MS * rate / 1000)
+        # 使用原排程作为每个后句的独立锚点，相邻两处调整也不会传递时间偏差。
+        original = list(placements)
+        for index, (current, following) in enumerate(zip(original, original[1:])):
+            if current is None or following is None:
+                continue
+            start, end = current
+            next_start = following[0]
+            gap = next_start - end
+            if gap < minimum_excess:
+                continue
+            item, next_item = translation[index:index + 2]
+            source_pause = _source_pause_ms(vocals, item, next_item)
+            if source_pause is None or gap - round(source_pause * rate / 1000) < minimum_excess:
+                continue
+            source_start, _, deadline = windows[index]
+            available = min(deadline, next_start - round(source_pause * rate / 1000)) - start
+            if available <= end - start:
+                continue
+            output.seek(start)
+            clip = output.read(end - start, dtype="float32")
+            tempo = item["tempo"]
+            # 句子已经放慢过时，累计语速仍要留在同一个下限之上。
+            min_tempo = min(1.0, max(MIN_STRETCH_TEMPO, MIN_STRETCH_TEMPO / tempo))
+            stretched = _stretch_clip(clip, rate, rate, available, available, min_tempo=min_tempo)
+            if stretched is not None:
+                clip, factor = stretched
+                tempo *= factor
+
+            previous = placements[index - 1] if index else None
+            earlier_excess = max(0, start - source_start)
+            if previous is not None:
+                earlier_pause = _source_pause_ms(vocals, translation[index - 1], item) or 0
+                earlier_excess = max(0, start - previous[1] - round(earlier_pause * rate / 1000))
+            # 给当前句稍晚开口的空间，但避免把后面的空白整个搬到前面。
+            balanced_delay = (available - len(clip) - earlier_excess) // 2
+            delay = max(0, min(lag, source_start + lag - start, balanced_delay))
+            new_start = start + delay
+            new_end = new_start + len(clip)
+            if new_end == end:
+                continue
+
+            output.seek(start)
+            if delay:
+                output.write(np.zeros(delay, dtype=np.float32))
+            output.write(clip)
+            placements[index] = new_start, new_end
+            item["tempo"] = round(tempo, 8)
+            item["actual_start_time"] = round(new_start * 1000 / rate)
+            item["actual_end_time"] = round(new_end * 1000 / rate)
+            adjustments.append({
+                "sentence": index + 1,
+                "source_pause_ms": source_pause,
+                "gap_before_ms": round(gap * 1000 / rate),
+                "delay_ms": round(delay * 1000 / rate),
+                "added_voice_ms": round((len(clip) - (end - start)) * 1000 / rate),
+            })
+        for adjustment in adjustments:
+            index = adjustment["sentence"] - 1
+            adjustment["gap_after_ms"] = (
+                translation[index + 1]["actual_start_time"] - translation[index]["actual_end_time"]
+            )
+    return adjustments
+
+
 def merge_tts_audio(
     translation_file: Path, tts_dir: Path, session: Path, *, video_file: Path | None = None,
     vocals_file: Path | None = None,
@@ -306,7 +397,10 @@ def merge_tts_audio(
     if not translation:
         raise RuntimeError("未找到需要合成的配音片段。")
     tts_files = [tts_dir / f"{i:04d}.wav" for i in range(1, len(translation) + 1)]
-    newest_input = max(path.stat().st_mtime_ns for path in (translation_file, source_video, *tts_files))
+    inputs = (translation_file, source_video, *tts_files)
+    if source_vocals.is_file():
+        inputs += (source_vocals,)
+    newest_input = max(path.stat().st_mtime_ns for path in inputs)
     if dubbing_file.exists() and timings_file.exists() and min(
         dubbing_file.stat().st_mtime_ns, timings_file.stat().st_mtime_ns,
     ) >= newest_input:
@@ -328,6 +422,7 @@ def merge_tts_audio(
     bridge_gap = round(BRIDGE_GAP_MS * sample_rate / 1000)
     contiguous_lead = round(CONTIGUOUS_LEAD_MS * sample_rate / 1000)
     anomalies = []
+    placements: list[tuple[int, int] | None] = [None] * len(translation)
 
     with TemporaryDirectory(prefix="dubbing-", dir=dubbing_file.parent) as staging:
         scratch_dub = Path(staging) / dubbing_file.name
@@ -344,6 +439,17 @@ def merge_tts_audio(
                     # 上一句与本句在原音频连续无停顿：允许本句适度前移吸合剩余空拍。
                     earliest_join = max(cursor + bridge_gap, source_start - contiguous_lead)
                     start = min(start, earliest_join)
+                joined = (
+                    item.get("dubbing_joined") and index + 1 < len(windows)
+                    and item.get("speaker") == translation[index + 1].get("speaker")
+                    and 0 <= translation[index + 1]["start_time"] - item["end_time"] <= CONTIGUOUS_SOURCE_GAP_MS
+                )
+                if joined and prev_placed:
+                    # 合并译文比原片口语短时，将富余时间分到整句两侧，避免全留在末尾。
+                    next_start = min(latest_end, windows[index + 1][0])
+                    slow_frames = math.ceil(raw_frames / MIN_STRETCH_TEMPO)
+                    center = (cursor + next_start - slow_frames) // 2
+                    start = max(start, min(latest_start, center))
                 source_end = math.floor(item["end_time"] * sample_rate / 1000)
                 # 前一句占用的时间优先用正常语速范围内的余量补回来；前移吸合后允许使用完整窗口。
                 source_span = max(0, source_end - start)
@@ -354,11 +460,12 @@ def merge_tts_audio(
                     offset, size, source_rate = span
                     clip, _ = sf.read(file, start=offset, frames=size, dtype="float32", always_2d=True)
                     mono = clip.mean(axis=1)
-                    if contiguous_next[index] and raw_frames <= budget:
-                        # 与下一句在原音频连续且本句有富余时间槽：先轻微拉长以缩小句间空隙。
+                    if (contiguous_next[index] or joined) and raw_frames <= budget:
+                        # 拉长仍受语速下限约束，原片有停顿的合并句留出换气时间。
                         next_source_start = windows[index + 1][0]
+                        pause = bridge_gap if contiguous_next[index] else round(CONTIGUOUS_VOCAL_PAUSE_MS * sample_rate / 1000)
                         stretch_ceiling = min(latest_end, next_source_start) - start
-                        stretch_target = min(latest_end, max(start, next_source_start - bridge_gap)) - start
+                        stretch_target = min(latest_end, max(start, next_source_start - pause)) - start
                         if stretch_target > raw_frames and stretch_ceiling > raw_frames:
                             fitted = _stretch_clip(mono, source_rate, sample_rate, stretch_target, stretch_ceiling)
                     if fitted is None:
@@ -385,6 +492,7 @@ def merge_tts_audio(
                     gap -= min(gap, len(silence))
                 output.write(audio)
                 cursor = start + len(audio)
+                placements[index] = start, cursor
                 prev_placed = True
                 item["actual_start_time"] = round(start * 1000 / sample_rate)
                 item["actual_end_time"] = round(cursor * 1000 / sample_rate)
@@ -395,12 +503,14 @@ def merge_tts_audio(
                 # 全部跳过时仍提供有效的静音输入，后续合成保留原片背景音。
                 output.write(np.zeros(1, dtype=np.float32))
 
+        adjustments = _reduce_excess_pauses(scratch_dub, source_vocals, translation, placements, windows)
         extension = max(0, math.ceil((cursor + guard - video_frames) * 1000 / sample_rate))
         # 需要定格时至少补一秒，为视频帧取整和尾句收音留余量。
         tail_freeze_ms = max(1000, extension) if extension else 0
         scratch_timing.write_text(
             json.dumps({"alignment_version": ALIGNMENT_VERSION, "translation": translation,
-                        "tail_freeze_ms": tail_freeze_ms, "anomalies": anomalies}, ensure_ascii=False, indent=2),
+                        "tail_freeze_ms": tail_freeze_ms, "anomalies": anomalies,
+                        "pause_adjustments": adjustments}, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
         # 时间轴作为最后提交的产物，重跑时不会复用只写了一半的音轨。

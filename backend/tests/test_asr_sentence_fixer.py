@@ -243,3 +243,155 @@ def test_fix_asr_sentences_dedup_with_filter_fillers(tmp_path):
     assert out[0]["text"] == "2"
     assert out[0]["end_time"] == 1300  # merged
     assert out[1]["text"] == "hello world"
+
+
+# ---------------------------------------------------------------------------
+# 词级时间戳句界重组（_asr_resegment）
+# ---------------------------------------------------------------------------
+
+def _whisper_words(tokens: list[str], start: int, step: int = 250) -> list[dict]:
+    """构造带 Whisper 前导空格风格的词级时间戳列表。"""
+    result = []
+    cursor = start
+    for token in tokens:
+        result.append({"text": token, "start_time": cursor, "end_time": cursor + step})
+        cursor += step
+    return result
+
+
+def test_resegment_fixes_whisper_mid_sentence_splits_and_preserves_decimals(tmp_path):
+    """Whisper 在句中硬切且段内已有句号时，应按词级时间戳重组为完整句子并保护小数与域名。"""
+    w1 = _whisper_words([" This", " is", " patch", " 1", ".0", " on", " Maxroll", ".GG", " and", " it", " is", " going"], 0, 400)
+    w2 = _whisper_words([" to", " change", " everything.", " Now", " we", " start"], w1[-1]["end_time"], 400)
+    w3 = _whisper_words([" with", " Mr.", " Smith", " vs.", " bosses."], w2[-1]["end_time"], 400)
+
+    utts = [
+        {"text": "This is patch 1.0 on Maxroll.GG and it is going", "start_time": w1[0]["start_time"], "end_time": w1[-1]["end_time"], "words": w1},
+        {"text": "to change everything. Now we start", "start_time": w2[0]["start_time"], "end_time": w2[-1]["end_time"], "words": w2},
+        {"text": "with Mr. Smith vs. bosses.", "start_time": w3[0]["start_time"], "end_time": w3[-1]["end_time"], "words": w3},
+    ]
+    asr_file, session = _write_asr(tmp_path, utts, duration=15000)
+
+    fixed = asr_sentence_fixer.fix_asr_sentences(asr_file, session, start_pad=0, end_pad=0)
+    out = json.loads(fixed.read_text(encoding="utf-8"))["result"]["utterances"]
+
+    assert [u["text"] for u in out] == [
+        "This is patch 1.0 on Maxroll.GG and it is going to change everything.",
+        "Now we start with Mr. Smith vs. bosses.",
+    ]
+    assert out[0]["start_time"] == w1[0]["start_time"]
+    assert out[0]["end_time"] == w2[2]["end_time"]
+    assert out[1]["start_time"] == w2[3]["start_time"]
+    assert out[1]["end_time"] == w3[-1]["end_time"]
+
+
+def test_resegment_unpunctuated_stream_uses_vocal_pause_and_avoids_dangling_tail(tmp_path):
+    """无标点超长连续语流应优先在人声静音与自然从句边界切分，避免悬空尾词。"""
+    import numpy as np
+    import soundfile as sf
+
+    # 构造 16 秒无标点英文语流，在 7.2s~7.8s（"clusters" 与 "and" 之间）放入 600ms 真实静音
+    part1 = [" Now", " they", " are", " moving", " jewel", " sockets", " from", " travel", " nodes", " into", " the", " passive", " clusters"]
+    part2 = [" and", " that", " way", " you", " can", " path", " through", " the", " tree", " without", " wasting", " extra", " points", " every", " time"]
+    w1 = _whisper_words(part1, 0, 550)          # 0 .. 7150ms
+    w2 = _whisper_words(part2, 7750, 550)       # 7750 .. 16000ms
+    all_words = w1 + w2
+
+    # 刻意按 Whisper 风格每 5 秒切在介词/冠词正中间
+    seg_a, seg_b, seg_c = all_words[:10], all_words[10:20], all_words[20:]
+    utts = [
+        {"text": "".join(w["text"] for w in seg).strip(), "start_time": seg[0]["start_time"], "end_time": seg[-1]["end_time"], "words": seg}
+        for seg in (seg_a, seg_b, seg_c)
+    ]
+    asr_file, session = _write_asr(tmp_path, utts, duration=16500)
+
+    # 写入配套人声轨：除 7.15s~7.75s 静音外全程有稳定人声信号
+    sr = 16000
+    t = np.arange(int(16.5 * sr), dtype=np.float32) / sr
+    signal = 0.2 * np.sin(2 * np.pi * 220 * t)
+    signal[int(7.15 * sr):int(7.75 * sr)] = 0.0
+    media_dir = session / "media"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    sf.write(media_dir / "audio_vocals.wav", signal, sr)
+
+    fixed = asr_sentence_fixer.fix_asr_sentences(asr_file, session, start_pad=0, end_pad=0)
+    out = json.loads(fixed.read_text(encoding="utf-8"))["result"]["utterances"]
+
+    assert [u["text"] for u in out] == [
+        "Now they are moving jewel sockets from travel nodes into the passive clusters",
+        "and that way you can path through the tree without wasting extra points every time",
+    ]
+
+
+def test_resegment_respects_speaker_change_large_gap_and_turn_boundary(tmp_path):
+    """不同说话人、大静音间隔或边界处的换人标记（>>）不应跨界合并。"""
+    w1 = _whisper_words([" Speaker", " one", " starts", " a", " long", " thought", " without"], 0, 400)
+    w2 = _whisper_words([" ending", " here"], 3000, 400)
+    w3 = _whisper_words([" Speaker", " two", " replies", " right", " away."], 3900, 400)
+    w4 = _whisper_words([" After", " a", " long", " break."], 8000, 400)
+
+    utts = [
+        {"text": "Speaker one starts a long thought without", "start_time": 0, "end_time": 2800, "speaker": "A", "words": w1},
+        {"text": "ending here", "start_time": 3000, "end_time": 3800, "speaker": "A", "words": w2},
+        {"text": "Speaker two replies right away.", "start_time": 3900, "end_time": 5900, "speaker": "B", "words": w3},
+        {"text": "After a long break.", "start_time": 8000, "end_time": 9600, "speaker": "B", "words": w4},
+    ]
+    asr_file, session = _write_asr(tmp_path, utts, duration=10000)
+    fixed = asr_sentence_fixer.fix_asr_sentences(asr_file, session, start_pad=0, end_pad=0)
+    out = json.loads(fixed.read_text(encoding="utf-8"))["result"]["utterances"]
+
+    assert [u["text"] for u in out] == [
+        "Speaker one starts a long thought without ending here",
+        "Speaker two replies right away.",
+        "After a long break.",
+    ]
+    assert [u["speaker"] for u in out] == ["A", "B", "B"]
+
+
+def test_resegment_skips_when_words_lack_punctuation_matching_text(tmp_path):
+    """当词列表丢失原文标点（例如某些强制对齐后端）时，应安全保留原始切分不丢标点。"""
+    utts = [
+        {
+            "text": "Hello, world",
+            "start_time": 0,
+            "end_time": 2000,
+            "words": [
+                {"text": "Hello", "start_time": 0, "end_time": 900},
+                {"text": "world", "start_time": 1000, "end_time": 2000},
+            ],
+        },
+        {
+            "text": "next part.",
+            "start_time": 2100,
+            "end_time": 4000,
+            "words": [
+                {"text": "next", "start_time": 2100, "end_time": 3000},
+                {"text": "part", "start_time": 3100, "end_time": 4000},
+            ],
+        },
+    ]
+    asr_file, session = _write_asr(tmp_path, utts, duration=5000)
+    fixed = asr_sentence_fixer.fix_asr_sentences(asr_file, session, start_pad=0, end_pad=0)
+    out = json.loads(fixed.read_text(encoding="utf-8"))["result"]["utterances"]
+
+    assert [u["text"] for u in out] == ["Hello, world", "next part."]
+
+
+def test_resegment_then_merge_short_sentences(tmp_path):
+    """先按句末标点重切出完整短句，再由 merge_short_sentences 合并相邻短完整句。"""
+    w1 = _whisper_words([" The", " site", " is", " free.", " You"], 0, 300)
+    w2 = _whisper_words([" never", " pay", " anything.", " It", " has", " no", " ads."], 1500, 300)
+    utts = [
+        {"text": "The site is free. You", "start_time": 0, "end_time": 1500, "words": w1},
+        {"text": "never pay anything. It has no ads.", "start_time": 1500, "end_time": 3600, "words": w2},
+    ]
+    asr_file, session = _write_asr(tmp_path, utts, duration=4000)
+    fixed = asr_sentence_fixer.fix_asr_sentences(
+        asr_file, session, start_pad=0, end_pad=0, merge_short_sentences=True,
+    )
+    out = json.loads(fixed.read_text(encoding="utf-8"))["result"]["utterances"]
+
+    # 重切后三句（1.2s / 1.2s / 1.2s）均短于 2s 且总长 3.6s <= 8s，最终合为一段完整多句
+    assert len(out) == 1
+    assert out[0]["text"] == "The site is free. You never pay anything. It has no ads."
+    assert (out[0]["start_time"], out[0]["end_time"]) == (0, 3600)

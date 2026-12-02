@@ -322,10 +322,27 @@ def fix_asr_sentences(asr_file: Path, session: Path,
 
     data = json.loads(Path(asr_file).read_text(encoding="utf-8"))
     from ._asr_punctuation import merge_source_decimal_splits
+    from ._asr_resegment import resegment_utterances
 
     result = data["result"]
     utterances = merge_source_decimal_splits(result["utterances"], result.get("text") or "")
     duration = data.get("audio_info", {}).get("duration", 0)
+
+    # 读取字幕换人标记（>>），用于词级重切与短句合并时避免跨说话人拼接
+    turn_starts: list[int] = []
+    if language == "en":
+        from .youtube_assets import read_session_cues
+
+        turn_starts = [cue.start for cue in read_session_cues(session) if cue.text.startswith(">>")]
+
+    # 利用词级时间戳与原片人声停顿修复句中硬切（无 words 字段时自动透传）
+    vocals_file = session / "media" / "audio_vocals.wav"
+    utterances = resegment_utterances(
+        utterances,
+        language=language,
+        turn_starts=turn_starts,
+        vocals_file=vocals_file if vocals_file.is_file() else None,
+    )
 
     new_utts = _normalize(utterances)
     if not new_utts:
@@ -352,11 +369,6 @@ def fix_asr_sentences(asr_file: Path, session: Path,
     # --------------------------------------------
 
     if merge_short_sentences:
-        turn_starts = []
-        if language == "en":
-            from .youtube_assets import read_session_cues
-
-            turn_starts = [cue.start for cue in read_session_cues(session) if cue.text.startswith(">>")]
         new_utts = _merge_short_segments(new_utts, language, turn_starts)
 
     padded = _apply_padding(new_utts, duration, start_pad, end_pad)

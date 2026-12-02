@@ -945,16 +945,18 @@ def _concurrency_from(settings: dict[str, str]) -> int:
     return concurrency
 
 
-def get_translation_file(session: Path, target_language: str) -> Path:
-    """Return the best available translation file: fix > original.
-
-    Downstream stages (SRT generation, split_audio, TTS, etc.) should
-    call this instead of hard-coding the filename.
-    """
+def _base_translation_file(session: Path, target_language: str) -> Path:
     fix = session / "metadata" / f"translation.fix.{target_language}.json"
     if fix.exists():
         return fix
     return session / "metadata" / f"translation.{target_language}.json"
+
+
+def get_translation_file(session: Path, target_language: str) -> Path:
+    """为字幕和配音读取与当前译文对应的分段。"""
+    from .dubbing_translation import get_dubbing_translation
+
+    return get_dubbing_translation(_base_translation_file(session, target_language))
 
 
 def translate_asr(
@@ -1186,10 +1188,17 @@ def translate_asr(
             # Delete validation checkpoint
             validation_checkpoint.unlink(missing_ok=True)
 
-    _generate_srt_if_needed(session, source.target_language)
+    from .dubbing_translation import prepare_dubbing_translation
+
+    base = _base_translation_file(session, source.target_language)
+    previous = get_translation_file(session, source.target_language)
+    selected = base
+    if source.asr_language == "en" and source.target_language == "zh":
+        selected = prepare_dubbing_translation(base, session / "media" / "audio_vocals.wav")
+    _generate_srt_if_needed(session, selected, source.target_language, refresh=selected != previous)
     if progress_callback is not None:
         progress_callback(100, "翻译完成")
-    return get_translation_file(session, source.target_language)
+    return selected
 
 
 
@@ -1220,10 +1229,9 @@ def _write_translation(
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def _generate_srt_if_needed(session: Path, target_language: str) -> None:
-    """Generate SRT from the best available source: fix file > original."""
+def _generate_srt_if_needed(session: Path, src: Path, target_language: str, *, refresh: bool) -> None:
     from .ffmpeg import write_srt
-    src = get_translation_file(session, target_language)
+
     srt_file = session / "metadata" / f"subtitles.{target_language}.srt"
-    if not srt_file.exists():
+    if refresh or not srt_file.exists() or src.stat().st_mtime_ns > srt_file.stat().st_mtime_ns:
         write_srt(src, session)

@@ -553,14 +553,22 @@ class PipelineRunner:
             except Exception as exc:
                 self.stage_message("translate", f"Warning: failed to copy SRT to source dir: {exc}")
 
-    def _split_audio(self, _: dict) -> None:
+    def _split_audio(self, task: dict) -> None:
         from .adapters.audio import split_audio_by_translation
+        from .adapters.ffmpeg import normalize_dubbing_enhance_mode
 
         session = _require(self.artifacts.session, "session")
         vocals_file = _require(self.artifacts.vocals_file, "vocals_file")
         translation_file = _require(self.artifacts.translation_file, "translation_file")
-        self.artifacts.vocals_dir = split_audio_by_translation(vocals_file, translation_file, session)
-        self.stage_message("split_audio", "Created vocal reference segments")
+        enhance_dubbing_audio = normalize_dubbing_enhance_mode(task.get("enhance_dubbing_audio"))
+        self.artifacts.vocals_dir = split_audio_by_translation(
+            vocals_file,
+            translation_file,
+            session,
+            enhance_dubbing_audio=enhance_dubbing_audio,
+        )
+        polish_tag = "" if enhance_dubbing_audio == "off" else f" (+pre-polish:{enhance_dubbing_audio})"
+        self.stage_message("split_audio", f"Created vocal reference segments{polish_tag}")
 
     def _tts(self, task: dict) -> None:
         from .adapters.qwen3_tts import is_qwen3_tts_mode

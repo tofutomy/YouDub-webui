@@ -92,6 +92,32 @@ _EN_SUBJECT_STARTERS = frozenset({
     "they're", "we", "we're", "you", "you're", "i", "i'm", "i've", "i'd",
     "he", "she", "here", "here's", "one", "another",
 })
+# "and" 后紧跟这些词时大概率开启新从句，而非并列动名词/名词短语（如 "freezing and shattering"）
+_EN_AND_CLAUSE_FOLLOWERS = frozenset({
+    "then", "i", "i'm", "i've", "i'll", "you", "you're", "we", "they", "he",
+    "she", "it", "it's", "this", "that", "that's", "there", "there's", "here",
+    "here's", "now", "so", "if", "when", "also", "just", "like", "what",
+})
+# 不宜作为子句开头的黏着介词/副词小品词（避免把 "jump | to the next..." 拦腰切断）
+_EN_STICKY_RIGHT_WORDS = frozenset({
+    "of", "to", "in", "on", "at", "for", "with", "from", "by", "than", "as",
+    "about", "into", "onto", "out", "up", "down", "off", "over",
+})
+# 英文分词结果状语起始词（常自然开启后半子句，如 "allowing me to..."）
+_EN_PARTICIPLE_STARTERS = frozenset({
+    "allowing", "making", "causing", "leaving", "giving", "creating",
+    "leading", "resulting", "forcing", "letting", "meaning",
+})
+# 允许 "then" 出现在句尾的时间状语前词（其余如 "which then" / "and then" 均视为悬空连接词）
+_EN_THEN_ALLOWED_PREV = frozenset({
+    "until", "since", "back", "by", "from", "till", "before", "after",
+})
+# 常位于 "-ly" 副词之前、要求后续接动词的助动词/情态词（用于识别伪句号，如 "can instantly." | "create"）
+_EN_MODAL_OR_AUX_BEFORE_ADVERB = frozenset({
+    "can", "could", "will", "would", "shall", "should", "may", "might", "must",
+    "is", "are", "was", "were", "be", "been", "have", "has", "had",
+    "do", "does", "did", "to", "just", "not",
+})
 
 # 切分与重组参数（毫秒 / 词数）
 _MAX_JOIN_GAP_MS = 1500        # 超过该静音间隔视为新段落，不跨静音拼句
@@ -385,6 +411,7 @@ def _boundary_score(
     if language == "en":
         cur_norm = _normalize_word_token(cur_raw)
         nxt_norm = _normalize_word_token(nxt_raw)
+        prev_norm = _normalize_word_token(str(words[index - 1].get("text") or "")) if index > 0 else ""
         if (cur_norm, nxt_norm) in _EN_TIGHT_BIGRAMS:
             score -= 150.0
         if cur_norm in _EN_DETERMINERS:
@@ -393,14 +420,30 @@ def _boundary_score(
             score -= 110.0
         elif cur_norm in _EN_CONJUNCTIONS:
             score -= 100.0
+        elif cur_norm == "then" and prev_norm not in _EN_THEN_ALLOWED_PREV:
+            # 阻止把 "which then" / "and then" 等承接副词留在前句末尾（保留 "until then" 等合法结尾）
+            score -= 100.0
         elif cur_norm in _EN_AUX_AND_MODIFIERS:
             score -= 85.0
+
+        # 避免在黏着介词前硬切（如 "jump | to the next mob pack"）
+        if nxt_norm in _EN_STICKY_RIGHT_WORDS:
+            score -= 55.0
 
         # 新句或从句起始词加分；如果刚好伴随真实停顿，置信度更高
         if nxt_norm in _EN_STRONG_STARTERS:
             score += 38.0 + (18.0 if effective_pause >= 180 else 0.0)
+        elif nxt_norm == "and":
+            after_nxt = _normalize_word_token(str(words[index + 2].get("text") or "")) if index + 2 < len(words) else ""
+            if after_nxt in _EN_AND_CLAUSE_FOLLOWERS:
+                score += 26.0 + (18.0 if effective_pause >= 180 else 0.0)
+            else:
+                # 并列词组（如 "freezing and shattering"）仅给很弱的加分，优先让位给真正从句边界
+                score += 6.0 + (10.0 if effective_pause >= 180 else 0.0)
         elif nxt_norm in _EN_CLAUSE_STARTERS:
             score += 26.0 + (18.0 if effective_pause >= 180 else 0.0)
+        elif nxt_norm in _EN_PARTICIPLE_STARTERS:
+            score += 22.0 + (16.0 if effective_pause >= 180 else 0.0)
         elif nxt_norm in _EN_SUBJECT_STARTERS and effective_pause >= 220:
             score += 18.0
 
@@ -530,6 +573,65 @@ def _build_utterance(
     return row
 
 
+def _has_spurious_period_split(prev_text: str, next_text: str) -> bool:
+    """判断英文前句末尾孤立句号是否属于块边界伪标点（如 "they just make." | "sense ..."）。"""
+    stripped = prev_text.strip()
+    nxt = next_text.strip()
+    if not stripped.endswith(".") or stripped.endswith("...") or not nxt or not nxt[0].islower():
+        return False
+    tokens = stripped[:-1].strip().split()
+    if not tokens:
+        return False
+    last = _normalize_word_token(tokens[-1])
+    if (
+        last in _EN_DETERMINERS
+        or last in _EN_PREPOSITIONS
+        or last in _EN_CONJUNCTIONS
+        or last in _EN_AUX_AND_MODIFIERS
+    ):
+        return True
+    prev = _normalize_word_token(tokens[-2]) if len(tokens) >= 2 else ""
+    return last.endswith("ly") and len(last) >= 5 and prev in _EN_MODAL_OR_AUX_BEFORE_ADVERB
+
+
+def _repair_spurious_period_boundaries(
+    utterances: list[dict[str, Any]],
+    language: str,
+    turns: list[int],
+) -> list[dict[str, Any]]:
+    """剥离紧邻段边界处的伪句号，让后续词级重组能把被截断的完整句重新接回并自然断句。"""
+    if language != "en" or len(utterances) < 2:
+        return utterances
+    repaired = list(utterances)
+    for idx in range(len(repaired) - 1):
+        prev = repaired[idx]
+        nxt = repaired[idx + 1]
+        if _speaker(prev) != _speaker(nxt):
+            continue
+        gap = int(nxt["start_time"]) - int(prev["end_time"])
+        if not (-100 <= gap <= 400):
+            continue
+        if _has_turn_near(turns, int(prev["end_time"]), int(nxt["start_time"])):
+            continue
+        if not _has_spurious_period_split(prev.get("text") or "", nxt.get("text") or ""):
+            continue
+        if not _has_valid_words(nxt, language):
+            continue
+        # 复制并剥离伪句号，仅当词级时间戳仍可无损还原文本时生效，避免丢失其它标点
+        new_text = (prev.get("text") or "").rstrip()[:-1].rstrip()
+        words = prev.get("words")
+        if not isinstance(words, list) or not words:
+            continue
+        new_words = [dict(w) for w in words]
+        last_word_text = str(new_words[-1].get("text") or "")
+        if last_word_text.rstrip().endswith(".") and not last_word_text.rstrip().endswith("..."):
+            new_words[-1]["text"] = last_word_text.rstrip()[:-1]
+        candidate = {**prev, "text": new_text, "words": new_words}
+        if _has_valid_words(candidate, language):
+            repaired[idx] = candidate
+    return repaired
+
+
 def resegment_utterances(
     utterances: list[dict[str, Any]],
     language: str = "en",
@@ -547,6 +649,7 @@ def resegment_utterances(
         return utterances
 
     turns = turn_starts or []
+    utterances = _repair_spurious_period_boundaries(utterances, language, turns)
     pause_index = _VocalPauseIndex(vocals_file)
     result: list[dict[str, Any]] = []
     idx = 0

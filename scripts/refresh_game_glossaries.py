@@ -68,6 +68,11 @@ class Dictionary:
         }
 
 
+# PoE2DB/PoEDB 将部分悬停提示改为压缩参数 ?s=LZ4...，改用稳定的链接样式类兜底匹配。
+_GEM_LINK_CLASSES = frozenset({"gemitem", "GemItem", "gem_red", "gem_green", "gem_blue", "gem_white"})
+_PASSIVE_LINK_CLASSES = frozenset({"PassiveSkills", "AlternatePassiveSkills"})
+
+
 class PoEEntries(HTMLParser):
     def __init__(self, category):
         super().__init__()
@@ -89,12 +94,12 @@ class PoEEntries(HTMLParser):
         classes = set((attrs.get("class") or "").split())
         hover = unquote(attrs.get("data-hover") or "")
         valid = (
-            (self.category in ("gems", "support") and "GemEffects" in hover)
+            (self.category in ("gems", "support") and ("GemEffects" in hover or (bool(hover) and bool(classes & _GEM_LINK_CLASSES))))
             or (self.category == "unique" and "UniqueItem" in classes)
-            or (self.category == "currency" and classes & {"currencyitem", "item_currency"})
-            or (self.category in ("keystones", "notables") and "PassiveSkills" in hover)
-            or (self.category == "atlas_passives" and "PassiveSkills" in classes and "PassiveSkills" in hover)
-            or (self.category == "bases" and "BaseItemTypes" in hover and "whiteitem" in classes)
+            or (self.category == "currency" and bool(classes & {"currencyitem", "item_currency"}))
+            or (self.category in ("keystones", "notables") and ("PassiveSkills" in hover or (bool(hover) and bool(classes & _PASSIVE_LINK_CLASSES))))
+            or (self.category == "atlas_passives" and "PassiveSkills" in classes and bool(hover))
+            or (self.category == "bases" and "whiteitem" in classes and ("BaseItemTypes" in hover or bool(hover)))
             or (self.category == "mercenaries" and self.in_strong)
         )
         path = urlsplit(attrs.get("href") or "")

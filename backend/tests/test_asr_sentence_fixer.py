@@ -395,3 +395,59 @@ def test_resegment_then_merge_short_sentences(tmp_path):
     assert len(out) == 1
     assert out[0]["text"] == "The site is free. You never pay anything. It has no ads."
     assert (out[0]["start_time"], out[0]["end_time"]) == (0, 3600)
+
+
+def test_resegment_avoids_dangling_which_then_and_coordinate_and_split(tmp_path):
+    """无标点长句重组时不应把 which then 留在前句末尾，也不应优先劈开 freezing and shattering 并列词组。"""
+    tokens_a = [
+        "after", "i", "then", "left", "stealth", "the", "traps", "erupted", "in", "the",
+        "order", "i", "put", "them", "down", "instantly", "freezing", "and", "shattering", "everyone",
+    ]
+    tokens_b = [
+        "which", "then", "also", "reset", "the", "cooldown", "of", "my", "stealth", "allowing", "me", "to", "jump",
+    ]
+    words_a = _whisper_words(tokens_a, 0, 330)
+    # everyone -> which 之间给 180ms 轻微气口，总长约 11.4s 触发重组拆分
+    words_b = _whisper_words(tokens_b, words_a[-1]["end_time"] + 180, 360)
+    utts = [
+        {"text": " ".join(tokens_a), "start_time": words_a[0]["start_time"], "end_time": words_a[-1]["end_time"], "words": words_a},
+        {"text": " ".join(tokens_b), "start_time": words_b[0]["start_time"], "end_time": words_b[-1]["end_time"], "words": words_b},
+    ]
+    asr_file, session = _write_asr(tmp_path, utts, duration=12000)
+
+    fixed = asr_sentence_fixer.fix_asr_sentences(asr_file, session, start_pad=0, end_pad=0)
+    out = json.loads(fixed.read_text(encoding="utf-8"))["result"]["utterances"]
+
+    assert [u["text"] for u in out] == [
+        " ".join(tokens_a),
+        " ".join(tokens_b),
+    ]
+
+
+def test_resegment_repairs_spurious_chunk_period_before_lowercase_continuation(tmp_path):
+    """已有 asr.json 中跨块伪句号（如 they just make. | sense ...）在 asr_fix 阶段也能自动剥离并接回完整短语。"""
+    tokens_a = ["once", "you", "get", "your", "hands", "on", "the", "shadow", "and", "try", "traps", "they", "just", "make"]
+    tokens_b = ["sense", "there's", "no", "long", "stretch", "of", "figuring", "things", "out"]
+    words_a = _whisper_words(tokens_a, 0, 290)
+    words_b = _whisper_words(tokens_b, words_a[-1]["end_time"] + 100, 320)
+    utts = [
+        {
+            "text": " ".join(tokens_a) + ".",
+            "start_time": words_a[0]["start_time"],
+            "end_time": words_a[-1]["end_time"],
+            "words": words_a,
+        },
+        {
+            "text": " ".join(tokens_b),
+            "start_time": words_b[0]["start_time"],
+            "end_time": words_b[-1]["end_time"],
+            "words": words_b,
+        },
+    ]
+    asr_file, session = _write_asr(tmp_path, utts, duration=8000)
+
+    fixed = asr_sentence_fixer.fix_asr_sentences(asr_file, session, start_pad=0, end_pad=0)
+    out = json.loads(fixed.read_text(encoding="utf-8"))["result"]["utterances"]
+
+    assert len(out) == 1
+    assert "they just make sense there's no long stretch" in out[0]["text"]

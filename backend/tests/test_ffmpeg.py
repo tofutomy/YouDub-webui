@@ -339,3 +339,111 @@ def test_merge_video_rerenders_when_enhance_option_toggles(monkeypatch, tmp_path
     )
     assert len(mix_filters) == 3
     assert "adeclip=" not in mix_filters[2]
+
+
+def test_build_reference_vocal_filter_adapts_by_mode_without_heavy_compression(tmp_path):
+    """验证克隆前参考人声滤镜：off 关闭、standard 干净透传/炸麦去毛刺、strong 强力柔化且不含重压缩。"""
+    import numpy as np
+    import soundfile as sf
+
+    sr = 48000
+    t = np.linspace(0, 1.0, sr, endpoint=False, dtype=np.float32)
+
+    clean_wav = tmp_path / "clean_ref.wav"
+    sf.write(clean_wav, 0.15 * np.sin(2 * np.pi * 400 * t), sr)
+    harsh_wav = tmp_path / "harsh_ref.wav"
+    harsh = (
+        0.08 * np.sin(2 * np.pi * 400 * t)
+        + 0.12 * np.sin(2 * np.pi * 2200 * t)
+        + 0.10 * np.sin(2 * np.pi * 3800 * t)
+    )
+    sf.write(harsh_wav, harsh, sr)
+
+    # off 档完全关闭
+    assert ffmpeg.build_reference_vocal_filter(harsh_wav, enhance_dubbing_audio="off") == (None, 0.0)
+
+    # standard 档：干净人声零损耗透传（None），炸麦人声触发去削波/去爆裂/EQ/去齿音且不加 acompressor
+    assert ffmpeg.build_reference_vocal_filter(clean_wav, enhance_dubbing_audio="standard") == (None, 0.0)
+    std_filter, std_strength = ffmpeg.build_reference_vocal_filter(harsh_wav, enhance_dubbing_audio="standard")
+    assert std_filter is not None
+    assert std_strength > 0.8
+    assert "adeclip=w=55:o=75:a=8:t=10" in std_filter
+    assert "adeclick=" in std_filter
+    assert "equalizer=f=3600" in std_filter
+    assert "deesser=" in std_filter
+    assert "acompressor=" not in std_filter
+
+    # strong 档：干净人声保底 0.50，炸麦人声拉满 1.0 且同样不加 acompressor
+    str_clean_filter, str_clean_strength = ffmpeg.build_reference_vocal_filter(clean_wav, enhance_dubbing_audio="strong")
+    assert str_clean_filter is not None
+    assert str_clean_strength == 0.50
+    assert "acompressor=" not in str_clean_filter
+
+    str_harsh_filter, str_harsh_strength = ffmpeg.build_reference_vocal_filter(harsh_wav, enhance_dubbing_audio="strong")
+    assert str_harsh_filter is not None
+    assert str_harsh_strength == 1.0
+    assert "equalizer=f=3600:t=q:w=1.2:g=-4.80" in str_harsh_filter
+    assert "alimiter=limit=-2.0dB" in str_harsh_filter
+    assert "acompressor=" not in str_harsh_filter
+
+
+def test_split_audio_by_translation_prepolishes_harsh_vocals_and_tracks_mode(monkeypatch, tmp_path):
+    """验证 split_audio 按档位对炸麦参考人声执行克隆前修复，并在切换档位时刷新缓存。"""
+    import shutil
+    import numpy as np
+    import soundfile as sf
+    from backend.app.adapters import audio as audio_adapter
+
+    session = tmp_path / "session"
+    meta_dir = session / "metadata"
+    meta_dir.mkdir(parents=True)
+    translation_file = meta_dir / "translation.zh.json"
+    translation_file.write_text(
+        json.dumps({"translation": [{"src": "hi", "dst": "你好", "start_time": 100, "end_time": 900}]}),
+        encoding="utf-8",
+    )
+
+    sr = 48000
+    t = np.linspace(0, 1.5, int(sr * 1.5), endpoint=False, dtype=np.float32)
+    harsh_wav = tmp_path / "harsh_vocals.wav"
+    sf.write(
+        harsh_wav,
+        0.08 * np.sin(2 * np.pi * 400 * t) + 0.14 * np.sin(2 * np.pi * 2400 * t),
+        sr,
+    )
+
+    seen_filters: list[str] = []
+
+    def fake_run(cmd, capture_output=False, text=False, **kwargs):
+        seen_filters.append(cmd[cmd.index("-af") + 1])
+        shutil.copy2(harsh_wav, Path(cmd[-1]))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(audio_adapter.subprocess, "run", fake_run)
+
+    # standard 档在炸麦人声下应触发一次 FFmpeg 克隆前预处理
+    out_dir = audio_adapter.split_audio_by_translation(
+        harsh_wav, translation_file, session, enhance_dubbing_audio="standard"
+    )
+    assert (out_dir / "0001.wav").is_file()
+    assert len(seen_filters) == 1
+    assert "adeclip=w=55:o=75:a=8:t=10" in seen_filters[0]
+
+    # 同档位再次调用应命中缓存，不重复运行 FFmpeg
+    audio_adapter.split_audio_by_translation(
+        harsh_wav, translation_file, session, enhance_dubbing_audio="standard"
+    )
+    assert len(seen_filters) == 1
+
+    # 切换到 strong 档应触发强力克隆前预处理并覆盖旧切片
+    audio_adapter.split_audio_by_translation(
+        harsh_wav, translation_file, session, enhance_dubbing_audio="strong"
+    )
+    assert len(seen_filters) == 2
+    assert "adeclip=w=55:o=75:a=10:t=8" in seen_filters[1]
+
+    # 切换到 off 档应直接从原人声切分，不再调用 FFmpeg
+    audio_adapter.split_audio_by_translation(
+        harsh_wav, translation_file, session, enhance_dubbing_audio="off"
+    )
+    assert len(seen_filters) == 2

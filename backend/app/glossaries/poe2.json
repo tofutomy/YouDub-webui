@@ -1,13 +1,31 @@
 {
   "aliases": {
+    "Abundant Remnants": "Abundant Remnants I",
+    "Blade of Darkness": "Blade of Night",
+    "Blood Ground": "Bloodied Ground",
+    "Bloodied Stance": "Blood Stance",
     "Bloodmage": "Blood Mage",
+    "Bloody Blade": "Bloodied Blade",
+    "Bloody Ground": "Bloodied Ground",
+    "Bloody Stance": "Blood Stance",
+    "Buried Blades": "Buried Blade",
+    "Charge Slash": "Charged Slash",
+    "Dart Trap": "Dart Traps",
     "Divines": "Divine Orb",
+    "Frenzy Charges": "Frenzy Charge",
+    "Frost Trap": "Freezing Trap",
+    "Impaling Blade": "Impaling Blade II",
     "Lineage Supports": "Lineage Support Gem",
+    "Plague Herald": "Herald of Plague",
     "PoE 2": "Path of Exile 2",
     "PoE2": "Path of Exile 2",
+    "Sand Discs": "Sand Disc",
+    "Sand Disk": "Sand Disc",
+    "Sand Disks": "Sand Disc",
     "Skill Gems": "Skill Gem",
     "Stabilized Breach": "Stabilised Breach",
-    "Support Gems": "Support Gem"
+    "Support Gems": "Support Gem",
+    "World Cutter": "Worldcutter"
   },
   "community_aliases": {
     "CI": {
@@ -3864,25 +3882,134 @@
     "Zarokh, the Temporal takes #% more Damage": "扎洛卡，时空之灵受到的伤害总增 #%"
   },
   "fallback_terms": {
+    "Abundant Remnants I": "丰饶残片 I",
     "Acolyte of Chayula": "夏乌拉侍僧",
+    "Amplification": "感电增幅",
+    "Arcane Parry": "奥术招架",
+    "Assassin": "刺客",
     "Atlas": "舆图",
     "Atlas Passive Tree": "舆图天赋树",
+    "Black Venom": "黑色毒液",
+    "Blade Conduit": "导雷之刃",
+    "Blade Plunge": "飞刃突坠",
+    "Blade Vortex": "飞刃风暴",
+    "Blade of Night": "暗夜之刃",
     "Blood Mage": "血法师",
+    "Blood Rage": "狂野怒火",
+    "Blood Stance": "鲜血姿态",
+    "Bloodied Blade": "浴血之刃",
+    "Bloodied Ground": "血染地面",
     "Breach": "裂痕",
+    "Buried Blade": "埋地之刃",
+    "Cadigan": "卡迪甘",
+    "Charged Slash": "充能斩",
     "Chronomancer": "时空幻术师",
+    "Cloak of Darkness": "黑暗斗篷",
+    "Cluster Trap": "散弹陷阱",
+    "Conceal": "隐匿",
+    "Concussive Trap": "震荡陷阱",
+    "Contingency Plan": "应急预案",
+    "Cyclone": "旋风斩",
+    "Dart Traps": "飞镖陷阱",
     "Deadeye": "锐眼",
+    "Detonate": "引爆",
     "Divine Orb": "神圣石",
+    "Duelist": "决斗者",
+    "Duplicity": "诡计诱敌",
+    "Earthrend": "裂地斩",
+    "Echoing Strikes": "回响打击",
+    "Eclipse": "日蚀",
+    "Electrocution Trap": "触电陷阱",
+    "Elemental Penetration": "元素穿透",
     "Energy Shield": "能量护盾",
+    "Engage": "交锋突刺",
+    "Engulf in Darkness": "没于影中",
+    "Engulfed in Darkness": "没于影中",
+    "Eroding Sands": "蚀沙",
+    "Ethereal Knives": "虚空匕首",
+    "Expert Planning": "专家规划",
+    "Ezomyte Standard": "艾兹麦战旗",
+    "Fan The Flames": "煽风点火",
+    "Fire Trap": "火焰陷阱",
+    "Freezing Trap": "急冻陷阱",
+    "Frenzy Charge": "狂怒球",
+    "Galvanising Blades": "激昂之刃",
+    "Gas Trap": "瓦斯陷阱",
     "Genesis Tree": "创生之树",
+    "Glorious Carnage": "荣耀杀戮",
+    "Glory": "荣耀",
+    "Gouge": "剜肉",
+    "Grand Heist": "大劫案",
+    "Grim Bargain": "冷酷交易",
+    "Guillotine": "断头台",
+    "Haemorrhage": "弑血连斩",
+    "Honourbound Blade": "荣耀誓刃",
+    "Impaling Blade II": "穿刺之刃 II",
+    "Infernal Step": "炼狱步伐",
+    "Infiltrator": "渗透者",
+    "Intimidate": "威吓战吼",
+    "Izaro": "伊泽洛",
+    "Izaro's Prototype": "伊泽洛原型",
+    "Kalguur": "卡古兰",
+    "Kalguuran": "卡古兰",
+    "Karui Standard": "卡鲁战旗",
+    "Knight": "骑士",
+    "Liberator's Chariot": "解放者战车",
     "Lineage Support Gem": "族裔辅助宝石",
+    "Lord's Labyrinth": "帝王迷宫",
+    "Maligaro": "马雷格罗",
+    "Malignant Growth": "恶性增生",
+    "Maraketh Standard": "马拉克斯战旗",
+    "Master-at-Arms": "剑术大师",
+    "Mercenary": "佣兵",
+    "Molten Forge": "熔火锻炉",
+    "Nightmare": "梦魇",
+    "Null Trap": "空无陷阱",
+    "Overchannel": "过度引导",
     "Path of Exile 2": "流放之路2",
+    "Perforate": "裂地刺穿",
+    "Pestilent Volley": "瘟疫齐射",
+    "Poison Trap": "剧毒陷阱",
+    "Rage": "怒火",
+    "Rain of Steel": "钢铁之雨",
+    "Ready Stance": "准备姿态",
+    "Rending Blade": "撕裂之刃",
+    "Rending Dash": "撕裂突进",
     "Return of the Ancients": "上古回归",
+    "Runic Ward": "符文结界",
+    "Sand Disc": "沙盘",
+    "Sand Scour": "沙尘斩",
+    "Sand Stance": "沙姿态",
+    "Sandstorm": "沙暴",
+    "Scapegoat": "替罪羊",
+    "Scrap Collector": "废料收集者",
+    "Shadow": "暗影",
+    "Shadow Assault": "暗影突袭",
+    "Shadow Extraction": "暗影萃取",
+    "Shattering Parry": "碎甲招架",
+    "Shrapnel Trap": "破片陷阱",
     "Skill Gem": "技能宝石",
+    "Slicing Winds": "裂风斩",
     "Smith of Kitava": "奇塔弗工匠",
+    "Soul Extraction": "灵魂萃取",
+    "Spectral Impale": "灵体穿刺",
     "Spirit": "精魂",
+    "Squire": "侍从",
     "Stabilised Breach": "稳定裂痕",
+    "Stolen Sight": "窃取视觉",
+    "Summon Squire": "召唤侍从",
     "Support Gem": "辅助宝石",
-    "Titan": "泰坦"
+    "Surprise Attack": "突袭",
+    "Titan": "泰坦",
+    "Vaal Standard": "瓦尔战旗",
+    "Vampirism": "嗜血狂热",
+    "Viper Strike": "毒蛇打击",
+    "Volatile Shades": "易爆残影",
+    "Warrior": "战士",
+    "Whirling Blades": "回旋之刃",
+    "Whispers of the Damned": "亡者低语",
+    "Wind Blades": "风刃",
+    "Worldcutter": "裂世者"
   },
   "locale": "zh-CN",
   "name": "流放之路 2",
@@ -3890,7 +4017,7 @@
   "sources": [
     {
       "category": "gems",
-      "matched_records": 399,
+      "matched_records": 401,
       "urls": [
         "https://poe2db.tw/us/Skill_Gems",
         "https://poe2db.tw/cn/Skill_Gems"
@@ -3898,7 +4025,7 @@
     },
     {
       "category": "support",
-      "matched_records": 614,
+      "matched_records": 620,
       "urls": [
         "https://poe2db.tw/us/Support_Gems",
         "https://poe2db.tw/cn/Support_Gems"
@@ -3906,7 +4033,7 @@
     },
     {
       "category": "unique",
-      "matched_records": 445,
+      "matched_records": 442,
       "urls": [
         "https://poe2db.tw/us/Unique_item",
         "https://poe2db.tw/cn/Unique_item"
@@ -3930,13 +4057,87 @@
     },
     {
       "category": "trade_stats",
-      "matched_records": 7569,
+      "matched_records": 7573,
       "urls": [
         "https://www.pathofexile.com/api/trade2/data/stats",
         "https://poe.game.qq.com/api/trade2/data/stats"
       ]
     }
   ],
+  "speech_corrections": {
+    "Blood Rage": {
+      "context": [
+        [
+          "rage",
+          "frenzy charge",
+          "frenzy charges",
+          "duelist"
+        ]
+      ],
+      "variants": [
+        "brought rage"
+      ]
+    },
+    "Earthrend": {
+      "context": [
+        [
+          "blade plunge",
+          "squire",
+          "blades in the ground",
+          "sword"
+        ]
+      ],
+      "variants": [
+        "earth rent"
+      ]
+    },
+    "Pestilent Volley": {
+      "context": [
+        [
+          "poison",
+          "viper strike",
+          "plague",
+          "dagger",
+          "shadow"
+        ]
+      ],
+      "variants": [
+        "pestle and volley"
+      ]
+    },
+    "Sand Disc": {
+      "context": [
+        [
+          "banner",
+          "bloody ground",
+          "bloodied ground",
+          "cyclone",
+          "sand stance",
+          "sand stands"
+        ]
+      ],
+      "variants": [
+        "santis",
+        "sandist"
+      ]
+    },
+    "Worldcutter": {
+      "context": [
+        [
+          "tier 11",
+          "tier eleven",
+          "cyclone",
+          "echoing strikes",
+          "sword",
+          "duelist"
+        ]
+      ],
+      "variants": [
+        "whirlcutter",
+        "wall cutter"
+      ]
+    }
+  },
   "terms": {
     "Ab Aeterno": "无始之时",
     "Abiding Hex": "恒远魔蛊",
@@ -3964,7 +4165,7 @@
     "Alignment II": "相性 II",
     "Alignment III": "相性 III",
     "Alkem Eira": "神谕",
-    "Alpha's Howl": "极地之眼",
+    "Alpha's Howl": "極地之嗥",
     "Amanamu's Tithe": "阿曼娜姆的奉纳",
     "Ambrosia": "仙馔",
     "Ambrosia II": "仙馔 II",
@@ -3986,7 +4187,6 @@
     "Animus Splinters": "命源碎片",
     "Apep's Supremacy": "艾普的霸权",
     "Apocalypse": "天灾",
-    "Apron of Emiran": "艾米兰的兜裙",
     "Arakaali's Gift": "阿拉卡力的礼物",
     "Arakaali's Lust": "阿拉卡力的欲望",
     "Arbiter's Ignition": "仲裁官的点燃",
@@ -4046,7 +4246,7 @@
     "Barrier Invocation": "屏障咒言",
     "Battershout": "震撼战吼",
     "Beacon of Azis": "阿吉斯的道标",
-    "Beetlebite": "甲虫之口",
+    "Beetlebite": "甲蟲噬咬",
     "Behead I": "斩首 I",
     "Behead II": "斩首 II",
     "Beira's Anguish": "贝拉的苦楚",
@@ -4097,7 +4297,7 @@
     "Bloodbarrier": "血垒障壁",
     "Bloodhound's Mark": "血犬印记",
     "Bloodlust": "血怒",
-    "Blueflame Bracers": "蓝焰护腕",
+    "Blueflame Bracers": "藍焰護腕",
     "Bone Blast": "针刺爆发",
     "Bone Cage": "画地为牢",
     "Bone Offering": "装甲奉献",
@@ -4289,7 +4489,7 @@
     "Death Articulated": "死神铰链",
     "Death Rush": "亡者呼唤",
     "Death's Harp": "冥使之琴",
-    "Deathblow": "死神的袭击",
+    "Deathblow": "致命一擊",
     "Deathmarch": "终末行军",
     "Deathrattle": "逝亡呢喃",
     "Decaying Hex": "衰颓魔蛊",
@@ -4309,6 +4509,7 @@
     "Delayed Reaction": "延迟激活",
     "Deliberation": "从容不迫",
     "Demon Form": "走火入魔",
+    "Demon Magus": "恶魔术士",
     "Demon Stitcher": "恶魔缝补者",
     "Derange": "错乱",
     "Despair": "绝望",
@@ -4350,7 +4551,6 @@
     "Earthquake": "震地",
     "Earthshatter": "尖刺战吼",
     "Echoing Cry": "回荡战嚎",
-    "Edyrn's Tusks": "艾丁的獠牙",
     "Efficiency I": "效能 I",
     "Efficiency II": "效能 II",
     "Effigy of Cruelty": "残酷雕塑",
@@ -4438,7 +4638,6 @@
     "Facebreaker": "毁面者",
     "Fairgraves' Curse": "费尔的诅咒",
     "Falling Thunder": "霹雳闪",
-    "Fan The Flames": "煽风点火",
     "Fan The Flames II": "煽风点火II",
     "Fangs of Frost": "刺骨寒冰",
     "Feast of Flesh": "血肉盛宴",
@@ -4503,6 +4702,7 @@
     "Fresh Clip I": "新装箭匣 I",
     "Fresh Clip II": "新装箭匣 II",
     "From Nothing": "无根之源",
+    "From the Icy Brink": "死凍邊緣",
     "Frost Bomb": "寒霜爆",
     "Frost Darts": "冰霜飞镖",
     "Frost Nexus": "封冻枢纽",
@@ -4519,6 +4719,7 @@
     "Furious Slam": "狂怒猛击",
     "Fury of the King": "君王之怒",
     "Fury of the Mountain": "山岳之怒",
+    "Fusillade": "连环飞矢",
     "Future-Past": "未来的过去",
     "Galvanic Field": "电流场",
     "Galvanic Shards": "电光散射",
@@ -4657,6 +4858,7 @@
     "Inexorable Critical I": "命定绝杀 I",
     "Inexorable Critical II": "命定绝杀 II",
     "Infernal Cry": "炽焰战吼",
+    "Infernal Empowerment": "煉獄強化",
     "Infernal Legion I": "炎军 I",
     "Infernal Legion II": "炎军 II",
     "Infernal Legion III": "炎军 III",
@@ -4682,7 +4884,8 @@
     "Kaltenhalt": "冰霜之镜",
     "Kaom's Heart": "冈姆的壮志",
     "Kaom's Madness": "冈姆的疯狂",
-    "Keelhaul": "罪罚拖绳",
+    "Kaom's Roots": "岡姆的穩重之靴",
+    "Keelhaul": "船拖刑",
     "Keeper of the Arc": "弧光守护者",
     "Kelari's Deception": "凯拉里之诡计",
     "Kelari's Judgment": "凯拉里之审判",
@@ -4781,7 +4984,6 @@
     "Meat Shield II": "肉盾 II",
     "Meditate": "凝神思",
     "Medved's Felling": "梅德维德的砍伐",
-    "Megalomaniac": "妄想症",
     "Meginord's Girdle": "梅吉诺德的力量泉源",
     "Melting Maelstrom": "消融漩涡",
     "Midnight Braid": "午夜穗带",
@@ -4952,7 +5154,6 @@
     "Queen's Procession": "女王冲锋",
     "Quill Burst": "棘刺爆发",
     "Quill Rain": "骤雨之弦",
-    "Radiant Grief": "辉煌遗恨",
     "Rage I": "狂怒 I",
     "Rage II": "狂怒 II",
     "Rage III": "狂怒 III",
@@ -4985,7 +5186,7 @@
     "Rearguard": "寒锋之卫",
     "Rearm I": "重新武装 I",
     "Rearm II": "重新武装 II",
-    "Redblade Banner": "红刃旗帜",
+    "Redblade Banner": "紅刃旗幟",
     "Redemption": "救赎",
     "Redflare Conduit": "赫耀导体",
     "Refraction I": "折射 I",
@@ -5111,6 +5312,7 @@
     "Short Fuse I": "短暂引信 I",
     "Short Fuse II": "短暂引信 II",
     "Shred": "狼爪撕裂",
+    "Shroud": "幽影",
     "Shyaba": "席亚巴",
     "Siege Ballista": "攻城炮台",
     "Siege Cascade": "摧城倾泻",
@@ -5198,6 +5400,7 @@
     "Stun I": "晕眩 I",
     "Stun II": "晕眩 II",
     "Stun III": "晕眩 III",
+    "Styrn's Anthem": "斯泰恩的颂歌",
     "Styrn's Ferocity": "斯泰恩的凶残",
     "Styrn's Mountain": "斯泰恩的山岳",
     "Summon Infernal Hound": "召唤炽焰猎犬",
@@ -5255,8 +5458,9 @@
     "The Devouring Diadem": "吞噬者王冠",
     "The Empty Roar": "空荡怒吼",
     "The Eternal Spark": "永恒火花",
-    "The Everlasting Gaze": "永恒凝望",
+    "The Everlasting Gaze": "永恆凝視",
     "The Fall of the Axe": "落刃时刻",
+    "The Fallen Formation": "殞落之形",
     "The Flesh Poppet": "血肉傀儡",
     "The Gnashing Sash": "狂獠饰带",
     "The Grand Project": "宏伟计划",
@@ -5297,7 +5501,7 @@
     "Thrill of the Kill": "杀戮快感",
     "Thrill of the Kill II": "杀戮快感II",
     "Thrillsteel": "惊险刺激",
-    "Thunderfist": "轰天雷",
+    "Thunderfist": "雷拳",
     "Thundergod's Wrath": "雷霆神祇之怒",
     "Thunderous Leap": "雷鸣飞跃",
     "Thunderstorm": "雷霆风暴",
@@ -5444,7 +5648,6 @@
     "Wraeclast Besieged": "围困瓦尔克拉斯",
     "Wulfsbane": "伍夫之难",
     "Xibaqua's Rending": "夏巴夸亚的撕裂",
-    "Xoph's Blood": "索伏之血",
     "Xoph's Pyre": "索伏的葬火",
     "Yoke of Suffering": "苦难羁绊",
     "Yriel's Fostering": "伊瑞的精通",
@@ -5456,7 +5659,10 @@
     "Zenith II": "天顶 II",
     "Zerphi's Genesis": "泽佛伊的本源",
     "Zerphi's Infamy": "泽佛伊的恶名",
-    "Zerphi's Serape": "泽佛伊的毛披肩"
+    "Zerphi's Serape": "泽佛伊的毛披肩",
+    "[DNT-UNUSED] Iron Grip": "钢铁之握",
+    "[DNT-UNUSED] Iron Will": "钢铁意志",
+    "[DNT-UNUSED] Spiral Projectiles I": "螺旋投射物 I"
   },
-  "updated_utc": "2026-11-16T12:44:47+00:00"
+  "updated_utc": "2026-12-03T01:59:10+00:00"
 }

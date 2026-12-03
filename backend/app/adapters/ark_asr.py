@@ -558,10 +558,16 @@ _BAD_LEFT_WORDS = _WEAK_LEFT_WORDS | _SHIFT_BEFORE_CONJUNCTIONS | {
     "just", "very", "really", "kind", "sort", "pretty", "quite", "using",
 }
 
+# 英文分词结果状语起始词（常在长句中自然开启后半子句，如 "allowing me to..."）
+_PARTICIPLE_CLAUSE_STARTERS = {
+    "allowing", "making", "causing", "leaving", "giving", "creating",
+    "leading", "resulting", "forcing", "letting", "meaning",
+}
+
 # 不宜作为子句开头的黏着介词/副词小品词
 _BAD_RIGHT_WORDS = {
     "of", "to", "in", "on", "at", "for", "with", "from", "by", "than", "as",
-    "about", "into", "out", "up", "down", "off", "over",
+    "about", "into", "onto", "out", "up", "down", "off", "over",
 }
 
 # 30 秒硬切边界处，ARK 强行补上孤立句号时常见的悬空虚词结尾
@@ -569,6 +575,26 @@ _DANGLING_TAIL_WORDS = {
     "a", "an", "the", "of", "to", "in", "on", "at", "for", "with", "from",
     "by", "as", "into", "about", "and", "but", "or", "so", "because", "if",
     "when", "while", "that", "which", "my", "your", "his", "her", "our", "their",
+}
+
+# 块尾接小写续词时，明显不能独立收句的系动词/助动词/及物轻动词与修饰词
+_DANGLING_VERB_OR_AUX_TAIL = {
+    "is", "are", "was", "were", "be", "been", "being", "am",
+    "have", "has", "had", "do", "does", "did",
+    "will", "would", "can", "could", "shall", "should", "may", "might", "must",
+    "don't", "doesn't", "didn't", "won't", "can't", "couldn't", "shouldn't",
+    "make", "makes", "made", "making", "get", "gets", "got", "getting",
+    "take", "takes", "took", "taking", "give", "gives", "gave", "giving",
+    "keep", "keeps", "kept", "keeping", "let", "let's",
+    "want", "need", "try", "trying", "going", "gonna", "wanna", "gotta",
+    "just", "very", "really", "pretty", "quite", "not", "also", "only", "even", "still", "already",
+}
+
+# 常位于 "-ly" 副词之前、要求后续接动词的助动词/情态词（如 "can instantly. | create"）
+_MODAL_OR_AUX_BEFORE_ADVERB = {
+    "can", "could", "will", "would", "shall", "should", "may", "might", "must",
+    "is", "are", "was", "were", "be", "been", "have", "has", "had",
+    "do", "does", "did", "to", "just", "not",
 }
 
 
@@ -809,9 +835,9 @@ def _pick_long_split_index(
     end_t = words[-1]["end_time"]
     total_dur = max(1, end_t - start_t)
 
-    # 优先保证切后左右均 >= 3.5 秒，落在逐句克隆最稳定的 4~9 秒区间
-    min_left_ms = 3500 if total_dur >= 7500 else int(total_dur * 0.35)
-    min_right_ms = 3500 if total_dur >= 7500 else int(total_dur * 0.35)
+    # 优先保证切后左右均 >= 3.0 秒，既守住逐句克隆稳定性，也避免被迫错过 3.0~3.5 秒处的自然从句边界
+    min_left_ms = 3000 if total_dur >= 7000 else int(total_dur * 0.35)
+    min_right_ms = 3000 if total_dur >= 7000 else int(total_dur * 0.35)
     candidates = [
         i for i in range(6, total - 5)
         if words[i]["orig_start"] >= 0
@@ -851,13 +877,15 @@ def _pick_long_split_index(
                 score += 34.0
             elif cur_key == "and":
                 score += 34.0 if next_key in _AND_CLAUSE_FOLLOWERS else 18.0
+            elif cur_key in _PARTICIPLE_CLAUSE_STARTERS and prev_key not in _BAD_LEFT_WORDS:
+                score += 22.0
             elif cur_key in _SUBJECT_STARTERS and prev_key not in _BAD_LEFT_WORDS:
                 score += 16.0
 
             if prev_key in _BAD_LEFT_WORDS:
                 score -= 55.0
             if cur_key in _BAD_RIGHT_WORDS:
-                score -= 25.0
+                score -= 48.0
 
         # 4. 均衡度微调：略微倾向于切在前半到中后段，避免切出极端不均衡的两端
         ratio = (cur_w["start_time"] - start_t) / total_dur
@@ -916,18 +944,38 @@ def _resegment_mapped_sentence(
     return refined
 
 
-def _is_truncated_chunk_ending(text: str, language: str) -> bool:
-    """判断块尾句子是否疑似被 30 秒边界硬截断（无句末标点或悬空虚词+孤立句号）。"""
+def _has_spurious_chunk_period(text: str, next_text: str, language: str) -> bool:
+    """判断 30 秒块尾的孤立句号是否属于截断伪标点（如 "they just make." | "sense ..."）。"""
+    if language != "en":
+        return False
+    stripped = text.strip()
+    if not stripped.endswith(".") or stripped.endswith("..."):
+        return False
+    tokens = stripped[:-1].strip().split()
+    if not tokens:
+        return False
+    last = _clean_word_key(tokens[-1])
+    if last in _DANGLING_TAIL_WORDS:
+        return True
+    next_clean = next_text.strip()
+    if not next_clean or not next_clean[0].islower():
+        return False
+    if last in _DANGLING_VERB_OR_AUX_TAIL:
+        return True
+    prev = _clean_word_key(tokens[-2]) if len(tokens) >= 2 else ""
+    if last.endswith("ly") and len(last) >= 5 and prev in _MODAL_OR_AUX_BEFORE_ADVERB:
+        return True
+    return False
+
+
+def _is_truncated_chunk_ending(text: str, language: str, next_text: str = "") -> bool:
+    """判断块尾句子是否疑似被 30 秒边界硬截断（无句末标点或截断处被强行补了孤立句号）。"""
     stripped = text.strip()
     if not stripped:
         return False
     if stripped[-1] not in _TERMINAL_PUNCT:
         return True
-    if language == "en" and stripped.endswith(".") and not stripped.endswith("..."):
-        tokens = stripped[:-1].strip().split()
-        if tokens and _clean_word_key(tokens[-1]) in _DANGLING_TAIL_WORDS:
-            return True
-    return False
+    return _has_spurious_chunk_period(stripped, next_text, language)
 
 
 def _stitch_cross_chunk_utterances(
@@ -944,17 +992,15 @@ def _stitch_cross_chunk_utterances(
             and stitched[-1].get("words")
             and group[0].get("words")
             and -100 <= group[0]["start_time"] - stitched[-1]["end_time"] <= 350
-            and _is_truncated_chunk_ending(stitched[-1]["text"], language)
+            and _is_truncated_chunk_ending(stitched[-1]["text"], language, group[0]["text"])
         ):
             prev = stitched.pop()
             first = group[0]
             left_text = prev["text"].strip()
-            # 去掉截断处模型为悬空虚词补上的孤立句号，恢复自然连贯语句
-            if language == "en" and left_text.endswith(".") and not left_text.endswith("..."):
-                tokens = left_text[:-1].strip().split()
-                if tokens and _clean_word_key(tokens[-1]) in _DANGLING_TAIL_WORDS:
-                    left_text = left_text[:-1].rstrip()
             right_text = first["text"].strip()
+            # 去掉截断处模型为悬空词补上的孤立句号，恢复自然连贯语句
+            if _has_spurious_chunk_period(left_text, right_text, language):
+                left_text = left_text[:-1].rstrip()
             sep = "" if (language in {"zh", "ja"} and left_text and right_text
                          and _is_cjk_char(left_text[-1]) and _is_cjk_char(right_text[0])) else " "
             merged_text = left_text + sep + right_text

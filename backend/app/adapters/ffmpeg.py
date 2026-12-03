@@ -387,6 +387,62 @@ def analyze_dubbing_harshness(dubbing_file: Path) -> float:
         return 0.0
 
 
+def build_reference_vocal_filter(
+    vocals_file: Path,
+    *,
+    enhance_dubbing_audio: bool | str | int | None = DEFAULT_DUBBING_ENHANCE_MODE,
+) -> tuple[str | None, float]:
+    """构造克隆前参考人声的去炸麦与柔化滤镜链，按 off / standard / strong 档位工作。
+
+    相比混音阶段的后期润色，参考人声不做重度动态压缩，避免把分离残留底噪与呼吸声
+    抬高后被克隆模型学进去；标准档在原人声干净时直接透传（返回 None）。
+    """
+    mode = normalize_dubbing_enhance_mode(enhance_dubbing_audio)
+    if mode == "off":
+        return None, 0.0
+
+    strength = analyze_dubbing_harshness(vocals_file)
+    if mode == "strong":
+        # 强力档：保证基础防炸与柔化力度（下限 0.50），高刺耳度人声平滑拉满至 1.0
+        effective = max(0.50, min(1.0, 0.35 + 0.75 * strength))
+        chain: list[str] = [
+            "highpass=f=85:p=2",
+            "adeclip=w=55:o=75:a=10:t=8",
+            "adeclick=w=55:o=75:a=2:t=1.8",
+            f"equalizer=f=160:t=q:w=1.0:g={2.5 * effective:.2f}",
+            f"equalizer=f=450:t=q:w=1.2:g={-1.5 * effective:.2f}",
+            f"equalizer=f=2000:t=q:w=1.1:g={-4.2 * effective:.2f}",
+            f"equalizer=f=3600:t=q:w=1.2:g={-4.8 * effective:.2f}",
+            f"equalizer=f=5500:t=q:w=1.4:g={-3.8 * effective:.2f}",
+            f"treble=g={-4.0 * effective:.2f}:f=7000:t=q:w=0.7",
+            f"deesser=i={0.25 + 0.35 * effective:.2f}:m={0.40 + 0.25 * effective:.2f}:f=0.42:s=o",
+            "alimiter=limit=-2.0dB:attack=2.5:release=60:level=false",
+        ]
+        return ",".join(chain), effective
+
+    # 标准档：仅在检测到原人声上中频偏刺耳/过载时才介入，干净人声零损耗直接透传
+    if strength < 0.15:
+        return None, 0.0
+
+    chain = [
+        "highpass=f=80:p=2",
+        "adeclip=w=55:o=75:a=8:t=10",
+    ]
+    if strength >= 0.35:
+        chain.append("adeclick=w=55:o=75:a=2:t=2.0")
+    chain.extend([
+        f"equalizer=f=160:t=q:w=1.0:g={1.8 * strength:.2f}",
+        f"equalizer=f=450:t=q:w=1.2:g={-1.0 * strength:.2f}",
+        f"equalizer=f=2000:t=q:w=1.1:g={-2.8 * strength:.2f}",
+        f"equalizer=f=3600:t=q:w=1.2:g={-3.2 * strength:.2f}",
+        f"equalizer=f=5500:t=q:w=1.4:g={-2.4 * strength:.2f}",
+        f"treble=g={-2.5 * strength:.2f}:f=7500:t=q:w=0.7",
+        f"deesser=i={0.18 + 0.25 * strength:.2f}:m={0.35 + 0.20 * strength:.2f}:f=0.42:s=o",
+        "alimiter=limit=-1.5dB:attack=3:release=50:level=false",
+    ])
+    return ",".join(chain), strength
+
+
 def build_dubbing_mix_filter(
     dubbing_file: Path,
     *,

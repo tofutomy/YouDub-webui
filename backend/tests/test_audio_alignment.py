@@ -409,3 +409,75 @@ def test_excess_pause_repair_preserves_a_long_matching_source_pause(monkeypatch,
     first, second = result["translation"]
     assert result["pause_adjustments"] == []
     assert second["actual_start_time"] - first["actual_end_time"] == 3000
+
+
+def test_excess_pause_repair_does_not_delay_after_unfinished_mid_sentence(monkeypatch, tmp_path):
+    """前一句停在未完结的半句处且原音频连贯时，二次停顿消减只能拉长语音，不得推迟续句撕裂前边界。"""
+    tts = tmp_path / "tts"
+    tts.mkdir()
+    rate = 8000
+    for index, duration in enumerate((1800, 1800, 1200), 1):
+        sf.write(tts / f"{index:04d}.wav", _tone(duration, rate), rate)
+    source = tmp_path / "source.mp4"
+    source.touch()
+    vocals = tmp_path / "vocals.wav"
+    # 第 1→2 句间人声连续（90ms 极短空隙），第 2→3 句间有 500ms 停顿使第 2 句触发二次停顿修复。
+    vocals_signal = np.concatenate([
+        _tone(1800, rate), np.zeros(round(0.09 * rate), dtype=np.float32),
+        _tone(3500, rate), np.zeros(round(0.50 * rate), dtype=np.float32),
+        _tone(2000, rate),
+    ])
+    sf.write(vocals, vocals_signal, rate)
+    draft = tmp_path / "translation.zh.json"
+    rows = [
+        {"start_time": 0, "end_time": 1850, "src": "shattering everyone which then", "dst": "击碎了所有敌人，而这又"},
+        {"start_time": 1900, "end_time": 5400, "src": "also reset the cooldown of my stealth", "dst": "这也重置了我的潜行冷却。"},
+        {"start_time": 5900, "end_time": 7500, "src": "Next sentence.", "dst": "下一句开始了。"},
+    ]
+    draft.write_text(json.dumps({"translation": rows}), encoding="utf-8")
+    monkeypatch.setattr(audio, "probe_video_duration", lambda _: 8.0)
+
+    _, timings = audio.merge_tts_audio(draft, tts, tmp_path, video_file=source, vocals_file=vocals)
+    result = json.loads(timings.read_text(encoding="utf-8"))
+    first, second, _ = result["translation"]
+
+    assert result["anomalies"] == []
+    assert any(adj["sentence"] == 2 and adj["delay_ms"] == 0 and adj["added_voice_ms"] > 0 for adj in result["pause_adjustments"])
+    # 第 1→2 句必须保持紧贴衔接，不能被推迟出数百毫秒停顿。
+    assert 0 <= second["actual_start_time"] - first["actual_end_time"] <= audio.BRIDGE_GAP_MS + 15
+
+
+def test_mid_sentence_boundary_relaxes_vocal_pause_threshold_and_preserves_following_join(monkeypatch, tmp_path):
+    """半句处略超 250ms 的人声气口应仍判为连贯，且前句已收尾时当前半句不抢跑拉宽后续半句空隙。"""
+    tts = tmp_path / "tts"
+    tts.mkdir()
+    rate = 8000
+    for index, duration in enumerate((1600, 2200, 1600), 1):
+        sf.write(tts / f"{index:04d}.wav", _tone(duration, rate), rate)
+    source = tmp_path / "source.mp4"
+    source.touch()
+    vocals = tmp_path / "vocals.wav"
+    # 第 1→2 句间连续（完整句收尾），第 2→3 句间 310ms 气口（位于逗号/省略号半句处，<= 420ms）。
+    vocals_signal = np.concatenate([
+        _tone(2500, rate), _tone(2900, rate),
+        np.zeros(round(0.31 * rate), dtype=np.float32),
+        _tone(2200, rate),
+    ])
+    sf.write(vocals, vocals_signal, rate)
+    draft = tmp_path / "translation.zh.json"
+    rows = [
+        {"start_time": 0, "end_time": 2500, "src": "repeat over and over again.", "dst": "一遍又一遍地重复同样的事。"},
+        {"start_time": 2550, "end_time": 5400, "src": "once you try traps they just make.", "dst": "一旦试试陷阱，它们就特别……"},
+        {"start_time": 5500, "end_time": 7500, "src": "sense there is no long stretch.", "dst": "合理，没有漫长的摸索过程。"},
+    ]
+    draft.write_text(json.dumps({"translation": rows}), encoding="utf-8")
+    monkeypatch.setattr(audio, "probe_video_duration", lambda _: 8.0)
+
+    _, timings = audio.merge_tts_audio(draft, tts, tmp_path, video_file=source, vocals_file=vocals)
+    result = json.loads(timings.read_text(encoding="utf-8"))
+    _, second, third = result["translation"]
+
+    # 第 2→3 句应因 310ms <= 420ms 触发拉长 + 前移吸合，且第 2 句不抢跑，使半句衔接紧贴。
+    assert audio.MIN_STRETCH_TEMPO <= second["tempo"] < 1.0
+    assert third["actual_start_time"] < 5500
+    assert 0 <= third["actual_start_time"] - second["actual_end_time"] <= audio.BRIDGE_GAP_MS + 35

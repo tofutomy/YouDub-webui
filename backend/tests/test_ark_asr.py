@@ -562,3 +562,68 @@ def test_stitch_cross_chunk_repairs_dangling_preposition_cut():
     assert stitched[0]["text"] == "More skills are not shown here because they are still in testing."
     assert stitched[0]["start_time"] == 1000
     assert stitched[0]["end_time"] == 5200
+
+
+def test_stitch_cross_chunk_repairs_dangling_verb_aux_and_modal_adverb_periods():
+    """跨块处以轻动词/系动词/情态+副词加伪句号且后接小写词时，应去掉伪句号并缝合；完整句不误合。"""
+    def _mk(text: str, start: int, step: int = 250) -> list[dict[str, Any]]:
+        tokens = [t.strip(".,!?") for t in text.split() if t.strip(".,!?")]
+        words = []
+        cur = start
+        for tok in tokens:
+            words.append({"text": tok.lower(), "start_time": cur, "end_time": cur + step})
+            cur += step
+        return [{"text": text, "start_time": start, "end_time": cur, "words": words}]
+
+    # 1. "they just make." | "sense there's..." -> 合并并剥离伪句号
+    c1 = _mk("once you try traps they just make.", 1000)
+    c2 = _mk("sense there's no long stretch.", c1[0]["end_time"] + 100)
+    stitched_make = _stitch_cross_chunk_utterances([c1, c2], "en")
+    assert len(stitched_make) == 1
+    assert stitched_make[0]["text"] == "once you try traps they just make sense there's no long stretch."
+
+    # 2. "then you can instantly." | "create your blood stance." -> 合并并剥离伪句号
+    c3 = _mk("then you can instantly.", 1000)
+    c4 = _mk("create your blood stance.", c3[0]["end_time"] + 80)
+    stitched_adv = _stitch_cross_chunk_utterances([c3, c4], "en")
+    assert len(stitched_adv) == 1
+    assert stitched_adv[0]["text"] == "then you can instantly create your blood stance."
+
+    # 3. 完整句 "wasting my time." | "the shadow clicked." -> 保持两句不误合
+    c5 = _mk("I felt like I was wasting my time.", 1000)
+    c6 = _mk("the shadow instantly clicked.", c5[0]["end_time"] + 80)
+    kept = _stitch_cross_chunk_utterances([c5, c6], "en")
+    assert [u["text"] for u in kept] == [
+        "I felt like I was wasting my time.",
+        "the shadow instantly clicked.",
+    ]
+
+
+def test_align_prefers_participle_clause_over_sticky_preposition():
+    """超长无标点句宁愿在 3.2s 处的分词从句（allowing）切开，也不应在介词 to 前拦腰切断。"""
+    text = (
+        "which then also reset the cooldown of my stealth allowing me to jump "
+        "to the next mob pack with my stealth to repeat the same thing over and over again."
+    )
+    tokens = [
+        ("which", 0.0, 0.2), ("then", 0.2, 0.6), ("also", 0.6, 1.0), ("reset", 1.0, 1.6),
+        ("the", 1.6, 1.7), ("cooldown", 1.7, 2.3), ("of", 2.4, 2.6), ("my", 2.6, 2.7),
+        ("stealth", 2.7, 3.2),
+        # stealth -> allowing 之间 320ms 气口，jump -> to 之间也是 320ms 气口
+        ("allowing", 3.52, 4.08), ("me", 4.08, 4.4), ("to", 4.4, 4.5), ("jump", 4.5, 4.9),
+        ("to", 5.22, 5.4), ("the", 5.4, 5.55), ("next", 5.55, 6.0), ("mob", 6.0, 6.3),
+        ("pack", 6.3, 6.55), ("with", 6.85, 7.1), ("my", 7.1, 7.3), ("stealth", 7.3, 7.8),
+        ("to", 8.0, 8.1), ("repeat", 8.1, 8.6), ("the", 8.6, 8.8), ("same", 8.8, 9.2),
+        ("thing", 9.2, 9.5), ("over", 9.55, 9.95), ("and", 9.95, 10.1), ("over", 10.1, 10.45),
+        ("again", 10.45, 10.8),
+    ]
+    aligner = MagicMock()
+    aligner.align.return_value = [SimpleNamespace(items=[
+        SimpleNamespace(text=w, start_time=s, end_time=e) for w, s, e in tokens
+    ])]
+    audio = np.zeros(12 * 16000, dtype=np.float32)
+    rows = _align_utterances(aligner, audio, text, 0, 12000, "en")
+    assert [r["text"] for r in rows] == [
+        "which then also reset the cooldown of my stealth",
+        "allowing me to jump to the next mob pack with my stealth to repeat the same thing over and over again.",
+    ]

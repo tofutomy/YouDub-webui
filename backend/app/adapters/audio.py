@@ -12,7 +12,13 @@ import soundfile as sf
 from pydub import AudioSegment
 
 from ..config import ffmpeg_binary
-from .ffmpeg import MAX_TAIL_FREEZE_MS, probe_video_duration
+from .ffmpeg import (
+    DEFAULT_DUBBING_ENHANCE_MODE,
+    MAX_TAIL_FREEZE_MS,
+    build_reference_vocal_filter,
+    normalize_dubbing_enhance_mode,
+    probe_video_duration,
+)
 
 MAX_LAG_MS = 1000
 RECOVERY_LEAD_MS = 300
@@ -26,6 +32,8 @@ TEMPO_MARGIN_MS = 20
 # 紧邻句自然衔接参数：仅作用于原音频无明显停顿的相邻句对，避免机械断句产生突兀空拍。
 CONTIGUOUS_SOURCE_GAP_MS = 200
 CONTIGUOUS_VOCAL_PAUSE_MS = 250
+# 前句停在明显未完结的半句处时，适当放宽人声连贯停顿阈值，避免 250~420ms 气口被误判为完整句界。
+CONTIGUOUS_MID_SENTENCE_VOCAL_PAUSE_MS = 420
 CONTIGUOUS_LEAD_MS = 600
 BRIDGE_GAP_MS = 30
 MIN_STRETCH_TEMPO = 0.88
@@ -34,22 +42,78 @@ EXCESS_DUBBING_PAUSE_MS = 1000
 ALIGNMENT_VERSION = 6
 
 
-def split_audio_by_translation(vocals_file: Path, translation_file: Path, session: Path) -> Path:
+def split_audio_by_translation(
+    vocals_file: Path,
+    translation_file: Path,
+    session: Path,
+    *,
+    enhance_dubbing_audio: bool | str | int | None = DEFAULT_DUBBING_ENHANCE_MODE,
+) -> Path:
+    """按译文时间戳切分参考人声片段；按需先做克隆前去炸麦与柔化预处理（不改动原人声轨）。"""
     from .dubbing_translation import dubbing_segment_dir
 
     output_dir = dubbing_segment_dir(session, translation_file, "vocals")
     output_dir.mkdir(parents=True, exist_ok=True)
     data = json.loads(translation_file.read_text(encoding="utf-8"))
-    audio = AudioSegment.from_file(vocals_file)
+    items = data["translation"]
+    enhance_mode = normalize_dubbing_enhance_mode(enhance_dubbing_audio)
+    state_file = output_dir / ".split_audio_state.json"
+    desired_state = {"enhance_dubbing_audio": enhance_mode}
 
-    for index, item in enumerate(data["translation"], start=1):
+    cached_state = None
+    if state_file.is_file():
+        try:
+            raw_state = json.loads(state_file.read_text(encoding="utf-8"))
+            if isinstance(raw_state, dict) and "enhance_dubbing_audio" in raw_state:
+                cached_state = {
+                    "enhance_dubbing_audio": normalize_dubbing_enhance_mode(
+                        raw_state["enhance_dubbing_audio"]
+                    )
+                }
+        except ValueError:
+            cached_state = None
+
+    same_mode = cached_state == desired_state
+    # 同档位且所有参考片段都已存在时直接复用缓存，避免重复运行 FFmpeg 预处理。
+    if same_mode and all((output_dir / f"{index:04d}.wav").exists() for index in range(1, len(items) + 1)):
+        return output_dir
+
+    ref_filter, _ = build_reference_vocal_filter(
+        vocals_file, enhance_dubbing_audio=enhance_mode
+    )
+    if ref_filter:
+        with TemporaryDirectory(prefix="youdub-preclone-") as tmp_dir:
+            polished_vocals = Path(tmp_dir) / "vocals_polished.wav"
+            result = subprocess.run(
+                [
+                    ffmpeg_binary(),
+                    "-y",
+                    "-i",
+                    str(vocals_file),
+                    "-af",
+                    ref_filter,
+                    str(polished_vocals),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            if result.returncode != 0:
+                raise RuntimeError(
+                    f"FFmpeg pre-clone vocal polish failed: {result.stderr[-500:]}"
+                )
+            audio = AudioSegment.from_file(polished_vocals)
+    else:
+        audio = AudioSegment.from_file(vocals_file)
+
+    for index, item in enumerate(items, start=1):
         output_file = output_dir / f"{index:04d}.wav"
-        if output_file.exists():
+        if same_mode and output_file.exists():
             continue
         start = max(0, int(item["start_time"]) - 80)
         end = min(len(audio), int(item["end_time"]) + 160)
         audio[start:end].export(output_file, format="wav")
 
+    state_file.write_text(json.dumps(desired_state, ensure_ascii=False), encoding="utf-8")
     return output_dir
 
 
@@ -222,6 +286,18 @@ def _vocal_boundary_pause_ms(vocals: sf.SoundFile, prev_item: dict, next_item: d
     return longest
 
 
+def _is_mid_sentence_break(item: dict) -> bool:
+    """判断当前句在语义上是否明显未完结（句中切分），用于保护半句衔接不被人为拆出停顿。"""
+    dst = (item.get("dst") or "").strip().rstrip("\"'”’)]}》」』】")
+    if dst.endswith(("，", ",", "、", "；", ";", "：", ":", "……", "...", "——", "--")):
+        return True
+    src = (item.get("src") or "").strip().rstrip("\"'”’)]}")
+    # 同时存在原文与译文且均无句末标点时，说明属于无标点句中切分（例如 "which then" -> "而这又"）。
+    if src and dst and src[-1] not in ".!?。！？" and dst[-1] not in ".!?。！？":
+        return True
+    return False
+
+
 def _detect_contiguous_boundaries(
     translation: list[dict], vocals_file: Path | None,
 ) -> list[bool]:
@@ -247,7 +323,12 @@ def _detect_contiguous_boundaries(
         with sf.SoundFile(vocals_file, "r") as vocals:
             for index in candidates:
                 pause_ms = _vocal_boundary_pause_ms(vocals, translation[index], translation[index + 1])
-                flags[index] = True if pause_ms is None else pause_ms <= CONTIGUOUS_VOCAL_PAUSE_MS
+                limit_ms = (
+                    CONTIGUOUS_MID_SENTENCE_VOCAL_PAUSE_MS
+                    if _is_mid_sentence_break(translation[index])
+                    else CONTIGUOUS_VOCAL_PAUSE_MS
+                )
+                flags[index] = True if pause_ms is None else pause_ms <= limit_ms
     except (RuntimeError, OSError, ValueError):
         # 原片人声文件异常时降级为按时间戳间隔判定，不影响主流程。
         for index in candidates:
@@ -346,13 +427,24 @@ def _reduce_excess_pauses(
                 tempo *= factor
 
             previous = placements[index - 1] if index else None
-            earlier_excess = max(0, start - source_start)
-            if previous is not None:
-                earlier_pause = _source_pause_ms(vocals, translation[index - 1], item) or 0
-                earlier_excess = max(0, start - previous[1] - round(earlier_pause * rate / 1000))
-            # 给当前句稍晚开口的空间，但避免把后面的空白整个搬到前面。
-            balanced_delay = (available - len(clip) - earlier_excess) // 2
-            delay = max(0, min(lag, source_start + lag - start, balanced_delay))
+            earlier_pause = (
+                _source_pause_ms(vocals, translation[index - 1], item)
+                if previous is not None else None
+            )
+            if (
+                previous is not None
+                and _is_mid_sentence_break(translation[index - 1])
+                and (earlier_pause is None or earlier_pause <= CONTIGUOUS_MID_SENTENCE_VOCAL_PAUSE_MS)
+            ):
+                # 前一句尚未完结且原音频连贯时，禁止把当前句往后推，避免把后面的空白撕到半句中间。
+                delay = 0
+            else:
+                earlier_excess = max(0, start - source_start)
+                if previous is not None:
+                    earlier_excess = max(0, start - previous[1] - round((earlier_pause or 0) * rate / 1000))
+                # 给当前句稍晚开口的空间，但避免把后面的空白整个搬到前面。
+                balanced_delay = (available - len(clip) - earlier_excess) // 2
+                delay = max(0, min(lag, source_start + lag - start, balanced_delay))
             new_start = start + delay
             new_end = new_start + len(clip)
             if new_end == end:
@@ -436,9 +528,17 @@ def merge_tts_audio(
                 source_start, latest_start, latest_end = window
                 start = max(cursor, min(source_start, latest_start))
                 if prev_placed and contiguous_next[index - 1] and start > cursor + bridge_gap:
-                    # 上一句与本句在原音频连续无停顿：允许本句适度前移吸合剩余空拍。
-                    earliest_join = max(cursor + bridge_gap, source_start - contiguous_lead)
-                    start = min(start, earliest_join)
+                    # 前一句已完整收尾、当前句本身停在半句且自身时长充裕时，不提前抢跑以免拉宽后面的半句空隙。
+                    preserve_following_mid_sentence = (
+                        contiguous_next[index]
+                        and _is_mid_sentence_break(item)
+                        and not _is_mid_sentence_break(translation[index - 1])
+                        and raw_frames < math.floor(item["end_time"] * sample_rate / 1000) - source_start
+                    )
+                    if not preserve_following_mid_sentence:
+                        # 上一句与本句在原音频连续无停顿：允许本句适度前移吸合剩余空拍。
+                        earliest_join = max(cursor + bridge_gap, source_start - contiguous_lead)
+                        start = min(start, earliest_join)
                 joined = (
                     item.get("dubbing_joined") and index + 1 < len(windows)
                     and item.get("speaker") == translation[index + 1].get("speaker")

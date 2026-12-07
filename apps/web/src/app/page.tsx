@@ -59,6 +59,7 @@ const BOOLEAN_CONFIG_KEYS: (keyof StageConfig)[] = [
   "stop_after_translate",
   "filter_fillers",
   "merge_short_sentences",
+  "tts_short_ref_window",
 ]
 
 const PAGE_SIZE = 10

@@ -315,6 +315,7 @@ def fix_asr_sentences(asr_file: Path, session: Path,
                      language: str = "en",
                      filter_fillers: bool = False, *,
                      merge_short_sentences: bool = False,
+                     asr_model: str = "",
                      ) -> Path:
     output_file = session / "metadata" / "asr_fixed.json"
     if output_file.exists():
@@ -337,11 +338,17 @@ def fix_asr_sentences(asr_file: Path, session: Path,
 
     # 利用词级时间戳与原片人声停顿修复句中硬切（无 words 字段时自动透传）
     vocals_file = session / "media" / "audio_vocals.wav"
+    sentence_limits = None
+    if language == "en" and asr_model.startswith("arkasr:"):
+        from .ark_asr import EN_SENTENCE_LIMITS
+
+        sentence_limits = EN_SENTENCE_LIMITS
     utterances = resegment_utterances(
         utterances,
         language=language,
         turn_starts=turn_starts,
         vocals_file=vocals_file if vocals_file.is_file() else None,
+        sentence_limits=sentence_limits,
     )
 
     new_utts = _normalize(utterances)

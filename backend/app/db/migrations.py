@@ -151,6 +151,9 @@ def init_db() -> None:
             conn.execute("ALTER TABLE tasks ADD COLUMN filter_fillers INTEGER DEFAULT 0")
         if "merge_short_sentences" not in task_columns:
             conn.execute("ALTER TABLE tasks ADD COLUMN merge_short_sentences INTEGER NOT NULL DEFAULT 1")
+        if "tts_short_ref_window" not in task_columns:
+            # 短句参考音频扩窗默认开启，用于稳住短参考句的音色一致性
+            conn.execute("ALTER TABLE tasks ADD COLUMN tts_short_ref_window INTEGER NOT NULL DEFAULT 1")
         stage_columns = {row["name"] for row in conn.execute("PRAGMA table_info(task_stages)").fetchall()}
         if "progress" not in stage_columns:
             conn.execute("ALTER TABLE task_stages ADD COLUMN progress INTEGER")

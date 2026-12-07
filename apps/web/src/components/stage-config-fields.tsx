@@ -266,6 +266,22 @@ export function TtsModeSelect({ id = "tts-mode", value, onChange }: TtsModeSelec
   )
 }
 
+/** 短句参考音频扩窗开关（兜底渲染器，Schema 未加载时使用）。 */
+export function TtsShortRefWindowCheckbox({ checked, onChange }: FilterFillersCheckboxProps) {
+  const { t } = useI18n()
+  return (
+    <label className="flex cursor-pointer items-center gap-2 text-sm">
+      <input
+        type="checkbox"
+        className="size-4 rounded border-gray-300"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      {t.home.ttsShortRefWindow}
+    </label>
+  )
+}
+
 /* ── Add Subtitles Checkbox ── */
 
 interface AddSubtitlesCheckboxProps {

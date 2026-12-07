@@ -78,7 +78,10 @@ def generate_tts(
     session: Path,
     tts_mode: str | None = None,
     progress_callback: Callable[[int, str], None] | None = None,
+    *,
+    short_ref_window: bool = True,
 ) -> Path:
+    from ._tts_reference import ReferenceWindowResolver
     from .dubbing_translation import dubbing_segment_dir
 
     output_dir = dubbing_segment_dir(session, translation_file, "tts")
@@ -96,34 +99,52 @@ def generate_tts(
     fallback = _fallback_reference(vocals_dir, min_reference_ms)
     use_hifi = tts_mode == "hifi_clone"
 
-    for index, item in enumerate(items, start=1):
-        output_file = output_dir / f"{index:04d}.wav"
-        if not output_file.exists():
-            reference = vocals_dir / f"{index:04d}.wav"
-            if not reference.exists() or len(AudioSegment.from_file(reference)) < min_reference_ms:
-                reference = fallback
-            cfg = float(os.getenv("VOXCPM_CFG_VALUE", "2.0"))
-            steps = int(os.getenv("VOXCPM_INFERENCE_TIMESTEPS", "10"))
-            text = item.get("dst") or item.get("zh", "")
-            if use_hifi:
-                wav = model.generate(
-                    text=text,
-                    prompt_wav_path=str(reference),
-                    prompt_text=item.get("src", ""),
-                    reference_wav_path=str(reference),
-                    cfg_value=cfg,
-                    inference_timesteps=steps,
-                )
-            else:
-                wav = model.generate(
-                    text=text,
-                    reference_wav_path=str(reference),
-                    cfg_value=cfg,
-                    inference_timesteps=steps,
-                )
-            sf.write(output_file, wav, model.tts_model.sample_rate)
-        if progress_callback:
-            progress = round(index / total * 100)
-            progress_callback(progress, f"Prepared {index}/{total} TTS clips")
+    with ReferenceWindowResolver(
+        items,
+        vocals_dir,
+        session,
+        enabled=short_ref_window,
+        min_reference_ms=min_reference_ms,
+        fallback=fallback,
+    ) as ref_resolver:
+        for index, item in enumerate(items, start=1):
+            output_file = output_dir / f"{index:04d}.wav"
+            if not output_file.exists():
+                reference, _ = ref_resolver.resolve(index)
+                cfg = float(os.getenv("VOXCPM_CFG_VALUE", "2.0"))
+                steps = int(os.getenv("VOXCPM_INFERENCE_TIMESTEPS", "10"))
+                text = item.get("dst") or item.get("zh", "")
+                if use_hifi:
+                    own_ref = vocals_dir / f"{index:04d}.wav"
+                    src_text = (item.get("src") or "").strip()
+                    own_valid = own_ref.exists() and len(AudioSegment.from_file(own_ref)) >= min_reference_ms
+                    if own_valid and src_text:
+                        # Hi-Fi 模式保持 prompt 音频与本句原文严格一致，同时用扩窗参考稳住音色
+                        wav = model.generate(
+                            text=text,
+                            prompt_wav_path=str(own_ref),
+                            prompt_text=src_text,
+                            reference_wav_path=str(reference),
+                            cfg_value=cfg,
+                            inference_timesteps=steps,
+                        )
+                    else:
+                        wav = model.generate(
+                            text=text,
+                            reference_wav_path=str(reference),
+                            cfg_value=cfg,
+                            inference_timesteps=steps,
+                        )
+                else:
+                    wav = model.generate(
+                        text=text,
+                        reference_wav_path=str(reference),
+                        cfg_value=cfg,
+                        inference_timesteps=steps,
+                    )
+                sf.write(output_file, wav, model.tts_model.sample_rate)
+            if progress_callback:
+                progress = round(index / total * 100)
+                progress_callback(progress, f"Prepared {index}/{total} TTS clips")
 
     return output_dir

@@ -85,6 +85,7 @@ export type Task = {
   translate_mode: string | null
   validate_translation: number | null
   tts_mode: string | null
+  tts_short_ref_window: number | null
   translate_provider_id: string | null
   translation_glossary: string | null
   glossary_selection?: {
@@ -151,6 +152,7 @@ export type StageConfig = {
   translate_mode: string
   validate_translation: boolean
   tts_mode: string
+  tts_short_ref_window: boolean
   translate_provider_id: string
   translation_glossary: string
   translation_terms: string

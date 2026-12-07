@@ -360,6 +360,32 @@ class TestSplitTextToSentences:
 # ---------------------------------------------------------------------------
 
 
+def test_ark_and_sentence_fixer_keep_a_fourteen_second_english_clause(tmp_path):
+    import json
+
+    from backend.app.adapters import ark_asr
+    from backend.app.adapters.asr_sentence_fixer import fix_asr_sentences
+
+    text = "but i mainly focused on testing some of these archetypes and how they seem to be doing in the upcoming release of the game."
+    words = [
+        {"text": word.rstrip("."), "start_time": i * 600, "end_time": (i + 1) * 600}
+        for i, word in enumerate(text.split())
+    ]
+    mapped = ark_asr._map_words_to_text(words, text)
+    rows = ark_asr._resegment_mapped_sentence(text, 0, len(text), mapped, "en")
+    assert [row["text"] for row in rows] == [text]
+    assert 13000 < rows[0]["end_time"] <= 15000
+
+    metadata = tmp_path / "metadata"
+    metadata.mkdir()
+    source = metadata / "asr.json"
+    rows[0]["words"] = ark_asr._strip_internal_word_fields(rows[0]["words"])
+    source.write_text(json.dumps({"result": {"text": text, "utterances": rows}}), encoding="utf-8")
+    fixed = fix_asr_sentences(source, tmp_path, asr_model="arkasr:test")
+    result = json.loads(fixed.read_text(encoding="utf-8"))["result"]["utterances"]
+    assert [row["text"] for row in result] == [text]
+
+
 class TestDistributeUtterances:
     """Verify timestamp distribution across split sentences."""
 
@@ -618,11 +644,12 @@ def test_align_prefers_participle_clause_over_sticky_preposition():
         ("again", 10.45, 10.8),
     ]
     aligner = MagicMock()
+    # 将同一语音节奏延展到 15 秒以上，仍然覆盖长句切点排序。
     aligner.align.return_value = [SimpleNamespace(items=[
-        SimpleNamespace(text=w, start_time=s, end_time=e) for w, s, e in tokens
+        SimpleNamespace(text=w, start_time=s * 1.5, end_time=e * 1.5) for w, s, e in tokens
     ])]
-    audio = np.zeros(12 * 16000, dtype=np.float32)
-    rows = _align_utterances(aligner, audio, text, 0, 12000, "en")
+    audio = np.zeros(18 * 16000, dtype=np.float32)
+    rows = _align_utterances(aligner, audio, text, 0, 18000, "en")
     assert [r["text"] for r in rows] == [
         "which then also reset the cooldown of my stealth",
         "allowing me to jump to the next mob pack with my stealth to repeat the same thing over and over again.",

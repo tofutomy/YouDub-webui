@@ -31,6 +31,7 @@ DEFAULT_TASK_CONFIG: dict[str, Any] = {
     "filter_fillers": False,
     "merge_short_sentences": True,
     "tts_mode": "controllable_clone",
+    "tts_short_ref_window": True,
     "translate_provider_id": "",
     "translation_glossary": "auto",
     "translation_terms": "",
@@ -326,7 +327,19 @@ def build_task_config_schema() -> dict[str, Any]:
                             },
                         },
                     ],
-                }
+                },
+                {
+                    "id": "tts_short_ref_window",
+                    "key": "tts_short_ref_window",
+                    "keys": ["tts_short_ref_window"],
+                    "type": "boolean",
+                    "scope": "global",
+                    "label": {
+                        "zh": "短句参考音频扩窗（自动拼入同人邻句稳音色，保留本句情绪）",
+                        "en": "Short reference windowing (pad short clips with adjacent same-speaker speech for stable timbre)",
+                    },
+                    "default": True,
+                },
             ],
         },
         {

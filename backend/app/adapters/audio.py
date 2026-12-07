@@ -37,9 +37,12 @@ CONTIGUOUS_MID_SENTENCE_VOCAL_PAUSE_MS = 420
 CONTIGUOUS_LEAD_MS = 600
 BRIDGE_GAP_MS = 30
 MIN_STRETCH_TEMPO = 0.88
+# 只在句中仍有多余空白时，允许后句略慢，从尾部锚点向前补齐。
+MIN_FOLLOWING_STRETCH_TEMPO = 0.84
+FOLLOWING_STRETCH_LEAD_MS = 850
 MIN_STRETCH_GAIN_MS = 40
 EXCESS_DUBBING_PAUSE_MS = 1000
-ALIGNMENT_VERSION = 6
+ALIGNMENT_VERSION = 7
 
 
 def split_audio_by_translation(
@@ -383,17 +386,42 @@ def _source_pause_ms(vocals: sf.SoundFile, left: dict, right: dict) -> int | Non
     return max(measured, right["start_time"] - left["end_time"])
 
 
+def _stretch_following_clip(
+    output: sf.SoundFile, item: dict, placement: tuple[int, int], earliest_start: int,
+) -> int:
+    """保持结束点固定，返回后句向前延长的帧数。"""
+    start, end = placement
+    if earliest_start >= start:
+        return 0
+    rate = output.samplerate
+    tempo = item["tempo"]
+    minimum = min(1.0, max(MIN_FOLLOWING_STRETCH_TEMPO, MIN_FOLLOWING_STRETCH_TEMPO / tempo))
+    output.seek(start)
+    clip = output.read(end - start, dtype="float32")
+    available = end - earliest_start
+    stretched = _stretch_clip(clip, rate, rate, available, available, min_tempo=minimum)
+    if stretched is None:
+        return 0
+    voice, factor = stretched
+    new_start = end - len(voice)
+    output.seek(new_start)
+    output.write(voice)
+    item["tempo"] = round(tempo * factor, 8)
+    item["actual_start_time"] = round(new_start * 1000 / rate)
+    return start - new_start
+
+
 def _reduce_excess_pauses(
     audio_file: Path, vocals_file: Path, translation: list[dict],
     placements: list[tuple[int, int] | None], windows: list[tuple[int, int, int]],
 ) -> list[dict]:
-    """在已排好的后句锚点内，轻微拉长并延后前句。"""
+    """先在后句起点内调整前句，再用后句自身时长补明显的句中空白。"""
     try:
         vocals = sf.SoundFile(vocals_file, "r")
     except (OSError, RuntimeError):
         return []
 
-    adjustments = []
+    adjustments = {}
     with vocals, sf.SoundFile(audio_file, "r+") as output:
         rate = output.samplerate
         lag = round(MAX_LAG_MS * rate / 1000)
@@ -458,19 +486,47 @@ def _reduce_excess_pauses(
             item["tempo"] = round(tempo, 8)
             item["actual_start_time"] = round(new_start * 1000 / rate)
             item["actual_end_time"] = round(new_end * 1000 / rate)
-            adjustments.append({
+            adjustments[index] = {
                 "sentence": index + 1,
                 "source_pause_ms": source_pause,
                 "gap_before_ms": round(gap * 1000 / rate),
                 "delay_ms": round(delay * 1000 / rate),
                 "added_voice_ms": round((len(clip) - (end - start)) * 1000 / rate),
-            })
-        for adjustment in adjustments:
-            index = adjustment["sentence"] - 1
+            }
+
+        lead = round(FOLLOWING_STRETCH_LEAD_MS * rate / 1000)
+        bridge = round(BRIDGE_GAP_MS * rate / 1000)
+        for index, (current, following) in enumerate(zip(placements, placements[1:])):
+            if current is None or following is None:
+                continue
+            gap = following[0] - current[1]
+            item, next_item = translation[index:index + 2]
+            if gap < minimum_excess or not _is_mid_sentence_break(item) or item.get("speaker") != next_item.get("speaker"):
+                continue
+            source_pause = _source_pause_ms(vocals, item, next_item)
+            if source_pause is None or source_pause > CONTIGUOUS_MID_SENTENCE_VOCAL_PAUSE_MS:
+                continue
+            preserved_pause = max(bridge, round(source_pause * rate / 1000))
+            if gap - preserved_pause < minimum_excess:
+                continue
+            earliest = max(current[1] + preserved_pause, windows[index + 1][0] - lead)
+            added = _stretch_following_clip(output, next_item, following, earliest)
+            if added:
+                placements[index + 1] = following[0] - added, following[1]
+                adjustment = adjustments.setdefault(index, {
+                    "sentence": index + 1,
+                    "source_pause_ms": source_pause,
+                    "gap_before_ms": round(gap * 1000 / rate),
+                    "delay_ms": 0,
+                    "added_voice_ms": 0,
+                })
+                adjustment["following_added_voice_ms"] = round(added * 1000 / rate)
+
+        for index, adjustment in adjustments.items():
             adjustment["gap_after_ms"] = (
                 translation[index + 1]["actual_start_time"] - translation[index]["actual_end_time"]
             )
-    return adjustments
+    return [adjustments[index] for index in sorted(adjustments)]
 
 
 def merge_tts_audio(

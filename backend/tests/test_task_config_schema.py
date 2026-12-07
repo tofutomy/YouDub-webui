@@ -56,6 +56,9 @@ def test_schema_covers_all_task_config_fields_and_dynamic_options(monkeypatch, t
     assert by_id["tts_mode"]["scope"] == "global"
     tts_values = {opt["value"] for opt in by_id["tts_mode"]["options"]}
     assert {"controllable_clone", "hifi_clone", "qwen3_xvec", "qwen3_icl"}.issubset(tts_values)
+    assert schema["defaults"]["tts_short_ref_window"] is True
+    assert by_id["tts_short_ref_window"]["scope"] == "global"
+    assert by_id["tts_short_ref_window"]["default"] is True
     assert by_id["add_subtitles"]["scope"] == "global"
     assert by_id["enhance_dubbing_audio"]["scope"] == "global"
     assert by_id["enhance_dubbing_audio"]["type"] == "select"
@@ -74,6 +77,13 @@ def test_merge_short_sentences_persists_default_and_task_override(monkeypatch, t
     assert response.status_code == 200
     assert database.get_task(task_id)["merge_short_sentences"] == 0
     assert TaskConfig.from_task_dict(database.get_task(task_id)).merge_short_sentences is False
+
+    # 短句参考音频扩窗默认开启，并支持单任务覆盖关闭
+    assert database.get_task(task_id)["tts_short_ref_window"] == 1
+    resp_win = client.patch(f"/api/tasks/{task_id}/config", json={"tts_short_ref_window": False})
+    assert resp_win.status_code == 200
+    assert database.get_task(task_id)["tts_short_ref_window"] == 0
+    assert TaskConfig.from_task_dict(database.get_task(task_id)).tts_short_ref_window is False
 
 
 def test_validate_task_config_endpoint(monkeypatch, tmp_path):

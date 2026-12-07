@@ -12,6 +12,7 @@ import {
   ValidateTranslationCheckbox,
   StopAfterTranslateCheckbox,
   TtsModeSelect,
+  TtsShortRefWindowCheckbox,
   AddSubtitlesCheckbox,
   EnhanceDubbingAudioSelect,
   FilterFillersCheckbox,
@@ -49,6 +50,7 @@ export const DEFAULT_STAGE_CONFIG: StageConfig = {
   filter_fillers: false,
   merge_short_sentences: true,
   tts_mode: "controllable_clone",
+  tts_short_ref_window: true,
   translate_provider_id: "",
   translation_glossary: "auto",
   translation_terms: "",
@@ -71,6 +73,7 @@ export function configFromTask(task: Task, schema?: TaskConfigSchema | null): St
     filter_fillers: task.filter_fillers === 1,
     merge_short_sentences: task.merge_short_sentences !== 0,
     tts_mode: task.tts_mode || "controllable_clone",
+    tts_short_ref_window: task.tts_short_ref_window !== 0,
     translate_provider_id: task.translate_provider_id || "",
     translation_glossary: task.translation_glossary || "auto",
     translation_terms: task.translation_terms || "",
@@ -238,6 +241,15 @@ export const STAGE_FIELDS: Record<string, StageFieldDef[]> = {
         <TtsModeSelect
           value={config.tts_mode}
           onChange={(v) => onChange({ tts_mode: v })}
+        />
+      ),
+    },
+    {
+      keys: ["tts_short_ref_window"],
+      render: ({ config, onChange }) => (
+        <TtsShortRefWindowCheckbox
+          checked={config.tts_short_ref_window}
+          onChange={(v) => onChange({ tts_short_ref_window: v })}
         />
       ),
     },

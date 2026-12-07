@@ -455,6 +455,7 @@ class PipelineRunner:
             asr_file, session, language=source.asr_language,
             filter_fillers=do_filter,
             merge_short_sentences=task.get("merge_short_sentences") != 0,
+            asr_model=task.get("asr_model") or "",
         )
         glossary_id = task.get("translation_glossary")
         if source.target_language == "zh":
@@ -596,12 +597,14 @@ class PipelineRunner:
         else:
             from .adapters.voxcpm import generate_tts, release_model
 
+            short_ref_window = task.get("tts_short_ref_window") != 0
             try:
                 self.artifacts.tts_dir = generate_tts(
                     translation_file,
                     vocals_dir,
                     session,
                     tts_mode=tts_mode,
+                    short_ref_window=short_ref_window,
                     progress_callback=lambda progress, message: self.stage_progress("tts", progress, message),
                 )
             finally:

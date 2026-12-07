@@ -10,7 +10,14 @@ from .glossary import GlossaryId, parse_custom_terms
 _CLEAR_ON_NULL = frozenset({"asr_model", "tts_mode", "translate_provider_id", "demucs_model",
                             "translation_glossary", "translation_terms"})
 _EMPTY_TO_NONE = frozenset({"asr_model", "translate_mode", "tts_mode", "translate_provider_id", "demucs_model"})
-_BOOL_TO_INT = frozenset({"add_subtitles", "validate_translation", "stop_after_translate", "filter_fillers", "merge_short_sentences"})
+_BOOL_TO_INT = frozenset({
+    "add_subtitles",
+    "validate_translation",
+    "stop_after_translate",
+    "filter_fillers",
+    "merge_short_sentences",
+    "tts_short_ref_window",
+})
 
 
 class TaskConfig(BaseModel):
@@ -22,6 +29,7 @@ class TaskConfig(BaseModel):
     translate_mode: str | None = None
     validate_translation: bool | None = None
     tts_mode: str | None = None
+    tts_short_ref_window: bool | None = None
     translate_provider_id: str | None = None
     translation_glossary: GlossaryId | None = None
     translation_terms: str | None = Field(default=None, max_length=12000)
@@ -77,6 +85,7 @@ class TaskConfig(BaseModel):
             translate_mode=task.get("translate_mode"),
             validate_translation=bool(task.get("validate_translation")),
             tts_mode=task.get("tts_mode"),
+            tts_short_ref_window=task.get("tts_short_ref_window") != 0,
             translate_provider_id=task.get("translate_provider_id"),
             translation_glossary=task.get("translation_glossary"),
             translation_terms=task.get("translation_terms"),

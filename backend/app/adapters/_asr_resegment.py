@@ -414,6 +414,8 @@ def _boundary_score(
         prev_norm = _normalize_word_token(str(words[index - 1].get("text") or "")) if index > 0 else ""
         if (cur_norm, nxt_norm) in _EN_TIGHT_BIGRAMS:
             score -= 150.0
+        if cur_norm == "how" and nxt_norm in _EN_SUBJECT_STARTERS and effective_pause < 350:
+            score -= 100.0
         if cur_norm in _EN_DETERMINERS:
             score -= 120.0
         elif cur_norm in _EN_PREPOSITIONS:
@@ -460,10 +462,14 @@ def _split_long_word_chunk(
     turns: list[int],
     *,
     has_terminal_end: bool,
+    sentence_limits: tuple[int, int] | None = None,
 ) -> list[list[dict[str, Any]]]:
     """将超长句或无标点连续词流按最自然边界拆分为多个时长适中的片段。"""
-    max_dur = _SOFT_MAX_DURATION_MS if has_terminal_end else _UNPUNCT_MAX_DURATION_MS
-    max_words = _SOFT_MAX_WORDS if has_terminal_end else _UNPUNCT_MAX_WORDS
+    default_limits = (
+        (_SOFT_MAX_DURATION_MS, _SOFT_MAX_WORDS) if has_terminal_end else
+        (_UNPUNCT_MAX_DURATION_MS, _UNPUNCT_MAX_WORDS)
+    )
+    max_dur, max_words = sentence_limits or default_limits
 
     result: list[list[dict[str, Any]]] = []
     remaining = words
@@ -519,6 +525,7 @@ def _split_word_run(
     language: str,
     pause_index: _VocalPauseIndex,
     turns: list[int],
+    sentence_limits: tuple[int, int] | None = None,
 ) -> list[list[dict[str, Any]]]:
     """先按句末标点与大静音切出完整句子，再对超长句/无标点流按自然边界细分。"""
     if not words:
@@ -545,7 +552,8 @@ def _split_word_run(
     for sentence_words, has_terminal in raw_sentences:
         chunks.extend(
             _split_long_word_chunk(
-                sentence_words, language, pause_index, turns, has_terminal_end=has_terminal,
+                sentence_words, language, pause_index, turns,
+                has_terminal_end=has_terminal, sentence_limits=sentence_limits,
             )
         )
     return chunks
@@ -638,6 +646,7 @@ def resegment_utterances(
     *,
     turn_starts: list[int] | None = None,
     vocals_file: Path | None = None,
+    sentence_limits: tuple[int, int] | None = None,
 ) -> list[dict[str, Any]]:
     """对存在句中切分或超长无标点流的 utterances 按词级时间戳重新切句。
 
@@ -690,10 +699,12 @@ def resegment_utterances(
             dur = int(only["end_time"]) - int(only["start_time"])
             wcount = len(only.get("words") or ())
             ended = _ends_with_terminal_punct(only.get("text") or "")
-            if ended and dur <= _SOFT_MAX_DURATION_MS and wcount <= _SOFT_MAX_WORDS:
+            closed_duration, closed_words = sentence_limits or (_SOFT_MAX_DURATION_MS, _SOFT_MAX_WORDS)
+            open_duration, open_words = sentence_limits or (_UNPUNCT_MAX_DURATION_MS, _UNPUNCT_MAX_WORDS)
+            if ended and dur <= closed_duration and wcount <= closed_words:
                 result.append(only)
                 continue
-            if not ended and dur <= _UNPUNCT_MAX_DURATION_MS and wcount <= _UNPUNCT_MAX_WORDS:
+            if not ended and dur <= open_duration and wcount <= open_words:
                 # 单段末尾无标点但已无后续可接（如静音后或片尾），若内部无句末标点也无需拆
                 words = only["words"]
                 if not any(_is_word_terminal(words, i) for i in range(len(words) - 1)):
@@ -701,7 +712,7 @@ def resegment_utterances(
                     continue
 
         combined_words = [w for item in run for w in item["words"]]
-        chunks = _split_word_run(combined_words, language, pause_index, turns)
+        chunks = _split_word_run(combined_words, language, pause_index, turns, sentence_limits)
         for chunk in chunks:
             built = _build_utterance(chunk, run[0], language)
             if built is not None:

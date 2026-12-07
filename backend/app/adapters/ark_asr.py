@@ -512,7 +512,7 @@ _STRONG_PAUSE_SPLIT_MS = 1100
 
 # 超长无标点/连读句触发二次切分的上限（目标切后落在 4~9 秒的声音克隆黄金区间）
 _MAX_UTTERANCE_MS = 10500
-_MAX_EN_WORDS = 36
+EN_SENTENCE_LIMITS = (15000, 48)
 _MAX_CJK_CHARS = 58
 
 # 停顿恰好出现在这些连词/话题词右侧时，优先将切点前移一词，让连词归属下一句开头
@@ -813,7 +813,8 @@ def _needs_length_split(text: str, words: list[dict[str, Any]], language: str) -
     if len(words) < 12:
         return False
     duration = words[-1]["end_time"] - words[0]["start_time"]
-    if duration > _MAX_UTTERANCE_MS:
+    max_duration, max_words = EN_SENTENCE_LIMITS if language == "en" else (_MAX_UTTERANCE_MS, 36)
+    if duration > max_duration:
         return True
     # 短于 6.5 秒时即使语速快也不强行拆分，避免切出 <3 秒碎片影响克隆稳定性
     if duration < 6500:
@@ -821,7 +822,7 @@ def _needs_length_split(text: str, words: list[dict[str, Any]], language: str) -
     if language in {"zh", "ja"}:
         cjk_count = sum(1 for ch in text if _is_cjk_char(ch))
         return cjk_count > _MAX_CJK_CHARS
-    return len(words) > _MAX_EN_WORDS
+    return len(words) > max_words
 
 
 def _pick_long_split_index(
@@ -873,7 +874,9 @@ def _pick_long_split_index(
             cur_key = _clean_word_key(cur_w["text"])
             next_key = _clean_word_key(words[i + 1]["text"]) if i + 1 < total else ""
 
-            if cur_key in _STRONG_CLAUSE_STARTERS:
+            # 有气口时优先在整个并列从句之前切，保护「how + 主语」的衔接。
+            coordinated_clause = cur_key in {"and", "or"} and next_key == "how" and gap >= 180
+            if coordinated_clause or cur_key in _STRONG_CLAUSE_STARTERS:
                 score += 34.0
             elif cur_key == "and":
                 score += 34.0 if next_key in _AND_CLAUSE_FOLLOWERS else 18.0
@@ -882,7 +885,9 @@ def _pick_long_split_index(
             elif cur_key in _SUBJECT_STARTERS and prev_key not in _BAD_LEFT_WORDS:
                 score += 16.0
 
-            if prev_key in _BAD_LEFT_WORDS:
+            if prev_key == "how" and cur_key in _SUBJECT_STARTERS and gap < 350:
+                score -= 100.0
+            if prev_key in _BAD_LEFT_WORDS and not coordinated_clause:
                 score -= 55.0
             if cur_key in _BAD_RIGHT_WORDS:
                 score -= 48.0

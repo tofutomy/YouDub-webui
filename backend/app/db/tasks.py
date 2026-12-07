@@ -63,6 +63,7 @@ def create_task(
     translation_glossary: str | None = None,
     translation_terms: str | None = None,
     merge_short_sentences: bool = True,
+    tts_short_ref_window: bool = True,
 ) -> str:
     new_id = task_id or str(uuid.uuid4())
     created_at = now_iso()
@@ -70,10 +71,10 @@ def create_task(
     with connect() as conn:
         conn.execute(
             """
-            INSERT INTO tasks (id, url, status, current_stage, created_at, asr_language, target_language, add_subtitles, enhance_dubbing_audio, asr_model, translate_mode, validate_translation, tts_mode, translate_provider_id, stop_after_translate, filter_fillers, demucs_model, demucs_shifts, storage_workdir, firefox_profile, translation_glossary, translation_terms, merge_short_sentences)
-            VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO tasks (id, url, status, current_stage, created_at, asr_language, target_language, add_subtitles, enhance_dubbing_audio, asr_model, translate_mode, validate_translation, tts_mode, translate_provider_id, stop_after_translate, filter_fillers, demucs_model, demucs_shifts, storage_workdir, firefox_profile, translation_glossary, translation_terms, merge_short_sentences, tts_short_ref_window)
+            VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (new_id, url, STAGES[0].name, created_at, asr_language, target_language, int(add_subtitles), enhance_mode, asr_model, translate_mode, int(validate_translation), tts_mode, translate_provider_id, int(stop_after_translate), int(filter_fillers), demucs_model, demucs_shifts, storage_workdir, firefox_profile, translation_glossary, translation_terms, int(merge_short_sentences)),
+            (new_id, url, STAGES[0].name, created_at, asr_language, target_language, int(add_subtitles), enhance_mode, asr_model, translate_mode, int(validate_translation), tts_mode, translate_provider_id, int(stop_after_translate), int(filter_fillers), demucs_model, demucs_shifts, storage_workdir, firefox_profile, translation_glossary, translation_terms, int(merge_short_sentences), int(tts_short_ref_window)),
         )
         conn.executemany(
             """
@@ -306,7 +307,7 @@ _TASK_WRITABLE_FIELDS = frozenset({
     "url", "title", "duration_seconds", "status", "current_stage", "session_path", "final_video_path",
     "error_message", "started_at", "completed_at", "asr_language", "target_language",
     "add_subtitles", "enhance_dubbing_audio", "asr_model", "stop_requested", "translate_mode",
-    "validate_translation", "tts_mode", "translate_provider_id", "translation_glossary", "translation_terms",
+    "validate_translation", "tts_mode", "tts_short_ref_window", "translate_provider_id", "translation_glossary", "translation_terms",
     "stop_after_translate", "filter_fillers", "merge_short_sentences", "demucs_model", "demucs_shifts",
 })
 _STAGE_WRITABLE_FIELDS = frozenset({

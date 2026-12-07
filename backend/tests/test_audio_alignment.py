@@ -411,6 +411,46 @@ def test_excess_pause_repair_preserves_a_long_matching_source_pause(monkeypatch,
     assert second["actual_start_time"] - first["actual_end_time"] == 3000
 
 
+def test_excess_mid_sentence_pause_stretches_following_clip_from_its_end(monkeypatch, tmp_path):
+    tts = tmp_path / "tts"
+    tts.mkdir()
+    rate = 8000
+    for index, duration in enumerate((1000, 2800, 1000), 1):
+        sf.write(tts / f"{index:04d}.wav", _tone(duration, rate, 200 + 100 * index), rate)
+    source = tmp_path / "source.mp4"
+    source.touch()
+    vocals = tmp_path / "vocals.wav"
+    sf.write(vocals, _tone(9500, rate), rate)
+    draft = tmp_path / "translation.zh.json"
+    draft.write_text(json.dumps({"translation": [
+        {"start_time": 0, "end_time": 5000, "src": "we want to see how", "dst": "我们想看看它", "speaker": "1"},
+        {"start_time": 5000, "end_time": 8000, "src": "it performs.", "dst": "表现如何。", "speaker": "1"},
+        {"start_time": 8000, "end_time": 9500, "src": "Next sentence.", "dst": "后面一句。", "speaker": "1"},
+    ]}), encoding="utf-8")
+    monkeypatch.setattr(audio, "probe_video_duration", lambda _: 10)
+
+    with monkeypatch.context() as baseline:
+        baseline.setattr(audio, "_stretch_following_clip", lambda *_: 0)
+        old_dub, old_timings = audio.merge_tts_audio(
+            draft, tts, tmp_path / "baseline", video_file=source, vocals_file=vocals,
+        )
+    new_dub, new_timings = audio.merge_tts_audio(
+        draft, tts, tmp_path / "adjusted", video_file=source, vocals_file=vocals,
+    )
+    before = json.loads(old_timings.read_text(encoding="utf-8"))["translation"]
+    adjusted = json.loads(new_timings.read_text(encoding="utf-8"))
+    after = adjusted["translation"]
+    assert after[0] == before[0]
+    assert after[1]["actual_start_time"] < before[1]["actual_start_time"]
+    assert after[1]["actual_start_time"] >= 5000 - audio.FOLLOWING_STRETCH_LEAD_MS
+    assert after[1]["actual_end_time"] == before[1]["actual_end_time"]
+    assert audio.MIN_FOLLOWING_STRETCH_TEMPO <= after[1]["tempo"] < before[1]["tempo"]
+    assert after[2] == before[2]
+    assert adjusted["pause_adjustments"][0]["following_added_voice_ms"] > 0
+    anchor = round(after[2]["actual_start_time"] * rate / 1000)
+    assert np.array_equal(sf.read(old_dub, dtype="int16")[0][anchor:], sf.read(new_dub, dtype="int16")[0][anchor:])
+
+
 def test_excess_pause_repair_does_not_delay_after_unfinished_mid_sentence(monkeypatch, tmp_path):
     """前一句停在未完结的半句处且原音频连贯时，二次停顿消减只能拉长语音，不得推迟续句撕裂前边界。"""
     tts = tmp_path / "tts"

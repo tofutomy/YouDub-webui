@@ -1,0 +1,74 @@
+{
+  "result": {
+    "utterances": [
+      {
+        "text": "Augyre the scepter Ungil's harmony and a Voltaxic Rift bow on any bow wielding mercenary.",
+        "start_time": 0,
+        "end_time": 5000,
+        "speaker": "1"
+      },
+      {
+        "text": "tornado shot has better scaling than something like a Manyshot.",
+        "start_time": 5000,
+        "end_time": 10000,
+        "speaker": "1"
+      },
+      {
+        "text": "now there were nerfs to Enmity's Embrace and fire rest stacking.",
+        "start_time": 10000,
+        "end_time": 15000,
+        "speaker": "1"
+      }
+    ],
+    "text": "Augyre the scepter Ungil's harmony and a Voltaxic Rift bow on any bow wielding mercenary. tornado shot has better scaling than something like a Manyshot. now there were nerfs to Enmity's Embrace and fire rest stacking."
+  },
+  "source_caption_corrections": [
+    {
+      "start_time": 0,
+      "from": "on gil's",
+      "to": "Ungil's",
+      "utterance": 0,
+      "term": "Ungil's Harmony",
+      "observed_term": "on gil's harmony"
+    }
+  ],
+  "game_term_corrections": [
+    {
+      "utterance": 0,
+      "start_time": 0,
+      "end_time": 5000,
+      "from": "auger",
+      "term": "Augyre",
+      "evidence": "auger the scepter",
+      "to": "Augyre"
+    },
+    {
+      "utterance": 0,
+      "start_time": 0,
+      "end_time": 5000,
+      "from": "vol taxic rift",
+      "term": "Voltaxic Rift",
+      "evidence": "原片标题",
+      "to": "Voltaxic Rift"
+    },
+    {
+      "utterance": 1,
+      "start_time": 5000,
+      "end_time": 10000,
+      "from": "many shot",
+      "term": "Manyshot",
+      "evidence": "a many shot / tornado shot",
+      "to": "Manyshot"
+    },
+    {
+      "utterance": 2,
+      "start_time": 10000,
+      "end_time": 15000,
+      "from": "emmy's embrace",
+      "term": "Enmity's Embrace",
+      "evidence": "fire rest stacking",
+      "to": "Enmity's Embrace"
+    }
+  ],
+  "game_term_review": []
+}

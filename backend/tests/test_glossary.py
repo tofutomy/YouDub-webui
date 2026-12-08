@@ -33,6 +33,8 @@ def test_game_selection_and_term_precedence():
     ('hero_siege', 'Hero Siege Build', 'Fury of Tarethiel', '塔雷蒂尔之怒'),
     ('slormancer', 'The Slormancer Build', 'Banners of War', '战争之旗'),
     ('titan_quest2', 'Titan Quest II Build', 'Fissure', '裂隙'),
+    ('titan_quest2', 'Titan Quest 2 Epic Armor Guide', 'Gamble NPC', '赌博商人'),
+    ('titan_quest2', 'Titan Quest II Crafting Guide', 'Reforge Affix', '重铸词缀'),
     ('torchlight2', 'Torchlight II Build', 'Magma Spear', '岩浆长矛'),
     ('chronicon', 'Chronicon Build', 'Reflective Shield', '反射之盾'),
 ])

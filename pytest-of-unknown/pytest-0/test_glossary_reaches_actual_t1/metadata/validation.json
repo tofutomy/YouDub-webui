@@ -1,0 +1,15 @@
+{
+  "overall_score": 100,
+  "batches": [
+    {
+      "start": 0,
+      "batch_index": 0,
+      "sentences": [
+        0
+      ],
+      "score": 100,
+      "issues": []
+    }
+  ],
+  "corrected_count": 0
+}

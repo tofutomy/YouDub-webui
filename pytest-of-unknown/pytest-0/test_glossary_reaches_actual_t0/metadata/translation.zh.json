@@ -1,0 +1,17 @@
+{
+  "translation": [
+    {
+      "src": "Blood Mage uses Lightning Arrow",
+      "dst": "血法师使用魔改电箭。",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 0,
+      "end_time": 1000,
+      "speaker": "1"
+    }
+  ],
+  "game_terms": {
+    "corrections": [],
+    "review": []
+  }
+}

@@ -1,0 +1,745 @@
+{
+  "translation": [
+    {
+      "src": "Vanguard Technique 00",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 0,
+      "end_time": 1000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 01",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 1000,
+      "end_time": 2000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 02",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 2000,
+      "end_time": 3000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 03",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 3000,
+      "end_time": 4000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 04",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 4000,
+      "end_time": 5000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 05",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 5000,
+      "end_time": 6000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 06",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 6000,
+      "end_time": 7000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 07",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 7000,
+      "end_time": 8000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 08",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 8000,
+      "end_time": 9000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 09",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 9000,
+      "end_time": 10000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 10",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 10000,
+      "end_time": 11000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 11",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 11000,
+      "end_time": 12000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 12",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 12000,
+      "end_time": 13000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 13",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 13000,
+      "end_time": 14000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 14",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 14000,
+      "end_time": 15000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 15",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 15000,
+      "end_time": 16000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 16",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 16000,
+      "end_time": 17000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 17",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 17000,
+      "end_time": 18000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 18",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 18000,
+      "end_time": 19000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 19",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 19000,
+      "end_time": 20000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 20",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 20000,
+      "end_time": 21000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 21",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 21000,
+      "end_time": 22000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 22",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 22000,
+      "end_time": 23000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 23",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 23000,
+      "end_time": 24000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 24",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 24000,
+      "end_time": 25000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 25",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 25000,
+      "end_time": 26000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 26",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 26000,
+      "end_time": 27000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 27",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 27000,
+      "end_time": 28000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 28",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 28000,
+      "end_time": 29000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 29",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 29000,
+      "end_time": 30000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 30",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 30000,
+      "end_time": 31000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 31",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 31000,
+      "end_time": 32000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 32",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 32000,
+      "end_time": 33000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 33",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 33000,
+      "end_time": 34000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 34",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 34000,
+      "end_time": 35000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 35",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 35000,
+      "end_time": 36000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 36",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 36000,
+      "end_time": 37000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 37",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 37000,
+      "end_time": 38000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 38",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 38000,
+      "end_time": 39000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 39",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 39000,
+      "end_time": 40000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 40",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 40000,
+      "end_time": 41000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 41",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 41000,
+      "end_time": 42000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 42",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 42000,
+      "end_time": 43000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 43",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 43000,
+      "end_time": 44000,
+      "speaker": "1"
+    },
+    {
+      "src": "Vanguard Technique 44",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 44000,
+      "end_time": 45000,
+      "speaker": "1"
+    },
+    {
+      "src": "Shattered Sentinel deals 25% more Cold Damage",
+      "dst": "已翻译",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 45000,
+      "end_time": 46000,
+      "speaker": "1"
+    }
+  ],
+  "game_terms": {
+    "corrections": [],
+    "review": [
+      {
+        "utterance": 0,
+        "start_time": 0,
+        "term": "Vanguard Technique 00",
+        "expected": "先驱技巧00",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 1,
+        "start_time": 1000,
+        "term": "Vanguard Technique 01",
+        "expected": "先驱技巧01",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 2,
+        "start_time": 2000,
+        "term": "Vanguard Technique 02",
+        "expected": "先驱技巧02",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 3,
+        "start_time": 3000,
+        "term": "Vanguard Technique 03",
+        "expected": "先驱技巧03",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 4,
+        "start_time": 4000,
+        "term": "Vanguard Technique 04",
+        "expected": "先驱技巧04",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 5,
+        "start_time": 5000,
+        "term": "Vanguard Technique 05",
+        "expected": "先驱技巧05",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 6,
+        "start_time": 6000,
+        "term": "Vanguard Technique 06",
+        "expected": "先驱技巧06",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 7,
+        "start_time": 7000,
+        "term": "Vanguard Technique 07",
+        "expected": "先驱技巧07",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 8,
+        "start_time": 8000,
+        "term": "Vanguard Technique 08",
+        "expected": "先驱技巧08",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 9,
+        "start_time": 9000,
+        "term": "Vanguard Technique 09",
+        "expected": "先驱技巧09",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 10,
+        "start_time": 10000,
+        "term": "Vanguard Technique 10",
+        "expected": "先驱技巧10",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 11,
+        "start_time": 11000,
+        "term": "Vanguard Technique 11",
+        "expected": "先驱技巧11",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 12,
+        "start_time": 12000,
+        "term": "Vanguard Technique 12",
+        "expected": "先驱技巧12",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 13,
+        "start_time": 13000,
+        "term": "Vanguard Technique 13",
+        "expected": "先驱技巧13",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 14,
+        "start_time": 14000,
+        "term": "Vanguard Technique 14",
+        "expected": "先驱技巧14",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 15,
+        "start_time": 15000,
+        "term": "Vanguard Technique 15",
+        "expected": "先驱技巧15",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 16,
+        "start_time": 16000,
+        "term": "Vanguard Technique 16",
+        "expected": "先驱技巧16",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 17,
+        "start_time": 17000,
+        "term": "Vanguard Technique 17",
+        "expected": "先驱技巧17",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 18,
+        "start_time": 18000,
+        "term": "Vanguard Technique 18",
+        "expected": "先驱技巧18",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 19,
+        "start_time": 19000,
+        "term": "Vanguard Technique 19",
+        "expected": "先驱技巧19",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 20,
+        "start_time": 20000,
+        "term": "Vanguard Technique 20",
+        "expected": "先驱技巧20",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 21,
+        "start_time": 21000,
+        "term": "Vanguard Technique 21",
+        "expected": "先驱技巧21",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 22,
+        "start_time": 22000,
+        "term": "Vanguard Technique 22",
+        "expected": "先驱技巧22",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 23,
+        "start_time": 23000,
+        "term": "Vanguard Technique 23",
+        "expected": "先驱技巧23",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 24,
+        "start_time": 24000,
+        "term": "Vanguard Technique 24",
+        "expected": "先驱技巧24",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 25,
+        "start_time": 25000,
+        "term": "Vanguard Technique 25",
+        "expected": "先驱技巧25",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 26,
+        "start_time": 26000,
+        "term": "Vanguard Technique 26",
+        "expected": "先驱技巧26",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 27,
+        "start_time": 27000,
+        "term": "Vanguard Technique 27",
+        "expected": "先驱技巧27",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 28,
+        "start_time": 28000,
+        "term": "Vanguard Technique 28",
+        "expected": "先驱技巧28",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 29,
+        "start_time": 29000,
+        "term": "Vanguard Technique 29",
+        "expected": "先驱技巧29",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 30,
+        "start_time": 30000,
+        "term": "Vanguard Technique 30",
+        "expected": "先驱技巧30",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 31,
+        "start_time": 31000,
+        "term": "Vanguard Technique 31",
+        "expected": "先驱技巧31",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 32,
+        "start_time": 32000,
+        "term": "Vanguard Technique 32",
+        "expected": "先驱技巧32",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 33,
+        "start_time": 33000,
+        "term": "Vanguard Technique 33",
+        "expected": "先驱技巧33",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 34,
+        "start_time": 34000,
+        "term": "Vanguard Technique 34",
+        "expected": "先驱技巧34",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 35,
+        "start_time": 35000,
+        "term": "Vanguard Technique 35",
+        "expected": "先驱技巧35",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 36,
+        "start_time": 36000,
+        "term": "Vanguard Technique 36",
+        "expected": "先驱技巧36",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 37,
+        "start_time": 37000,
+        "term": "Vanguard Technique 37",
+        "expected": "先驱技巧37",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 38,
+        "start_time": 38000,
+        "term": "Vanguard Technique 38",
+        "expected": "先驱技巧38",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 39,
+        "start_time": 39000,
+        "term": "Vanguard Technique 39",
+        "expected": "先驱技巧39",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 40,
+        "start_time": 40000,
+        "term": "Vanguard Technique 40",
+        "expected": "先驱技巧40",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 41,
+        "start_time": 41000,
+        "term": "Vanguard Technique 41",
+        "expected": "先驱技巧41",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 42,
+        "start_time": 42000,
+        "term": "Vanguard Technique 42",
+        "expected": "先驱技巧42",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 43,
+        "start_time": 43000,
+        "term": "Vanguard Technique 43",
+        "expected": "先驱技巧43",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 44,
+        "start_time": 44000,
+        "term": "Vanguard Technique 44",
+        "expected": "先驱技巧44",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 45,
+        "start_time": 45000,
+        "term": "Shattered Sentinel",
+        "expected": "破碎哨兵",
+        "reason": "未见词表译名"
+      }
+    ]
+  }
+}

@@ -1,0 +1,79 @@
+{
+  "translation": [
+    {
+      "src": "Augyre the scepter Ungil's harmony and a Voltaxic Rift bow on any bow wielding mercenary.",
+      "dst": "占星 和 恩吉尔的和谐。",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 0,
+      "end_time": 5000,
+      "speaker": "1"
+    },
+    {
+      "src": "tornado shot has better scaling than something like a Manyshot.",
+      "dst": "连珠射手 的成长。",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 5000,
+      "end_time": 10000,
+      "speaker": "1"
+    },
+    {
+      "src": "now there were nerfs to Enmity's Embrace and fire rest stacking.",
+      "dst": "敌意的怀抱 被削弱。",
+      "src_lang": "en",
+      "dst_lang": "zh",
+      "start_time": 10000,
+      "end_time": 15000,
+      "speaker": "1"
+    }
+  ],
+  "game_terms": {
+    "corrections": [
+      {
+        "utterance": 0,
+        "start_time": 0,
+        "term": "Ungil's Harmony",
+        "from": "Gil’s Harmony",
+        "to": "恩吉尔的和谐"
+      },
+      {
+        "utterance": 0,
+        "start_time": 0,
+        "term": "Augyre",
+        "from": "Augyre",
+        "to": "占星"
+      },
+      {
+        "utterance": 1,
+        "start_time": 5000,
+        "term": "Manyshot",
+        "from": "Manyshot",
+        "to": "连珠射手"
+      },
+      {
+        "utterance": 2,
+        "start_time": 10000,
+        "term": "Enmity's Embrace",
+        "from": "Emperor's Embrace",
+        "to": "敌意的怀抱"
+      }
+    ],
+    "review": [
+      {
+        "utterance": 0,
+        "start_time": 0,
+        "term": "Voltaxic Rift",
+        "expected": "魔暴之痕",
+        "reason": "未见词表译名"
+      },
+      {
+        "utterance": 1,
+        "start_time": 5000,
+        "term": "Tornado Shot",
+        "expected": "龙卷射击",
+        "reason": "未见词表译名"
+      }
+    ]
+  }
+}

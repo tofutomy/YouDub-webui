@@ -1,4 +1,13 @@
 {
+  "aliases": {
+    "Epic Armour": "Epic Armor",
+    "Epic Items": "Epic Item",
+    "Gamble NPC": "Gambler",
+    "Gambling Vendor": "Gambler",
+    "Loot Tables": "Loot Table",
+    "Titan Quest 2": "Titan Quest II",
+    "TQ2": "Titan Quest II"
+  },
   "community_aliases": {
     "DoT": {
       "context": [
@@ -49,9 +58,39 @@
   "curated_sources": [
     "https://steamcommunity.com/app/1154030/discussions/0/591778884098288655/",
     "https://steamcommunity.com/app/1154030/discussions/0/767437371805383534/",
-    "https://www.reddit.com/r/TitanQuest2/comments/1mf9na9"
+    "https://www.reddit.com/r/TitanQuest2/comments/1mf9na9",
+    "https://store.steampowered.com/news/app/1154030?emclan=103582791474011817&emgid=705528385946782454",
+    "https://news.17173.com/content/08142026/231645762.shtml",
+    "https://www.caimogu.cc/post/2362164.html",
+    "https://forum.gamer.com.tw/Co.php?bPage=0&bsn=9297&sn=27724&subbsn=29",
+    "https://store.epicgames.com/news/titan-quest-ii-guide-12-tips-bring-down-mythological-monsters?lang=zh-CN"
   ],
   "effects": {},
+  "fallback_terms": {
+    "Add Affix": "添加词缀",
+    "Affix": "词缀",
+    "Affix Tier": "词缀阶级",
+    "Charm": "护符",
+    "Crafting Materials": "锻造材料",
+    "Crafting System": "锻造系统",
+    "Divine Challenge": "神性挑战",
+    "Epic Armor": "史诗护甲",
+    "Epic Item": "史诗装备",
+    "Forge Mastery": "神匠专精",
+    "Gambler": "赌博商人",
+    "Item Level": "装备等级",
+    "Legendary Item": "传奇装备",
+    "Loot Table": "掉落表",
+    "Magic Item": "魔法装备",
+    "Rare Item": "稀有装备",
+    "Reforge Affix": "重铸词缀",
+    "Relic": "圣物",
+    "Replace Affix": "替换词缀",
+    "Salvage Gear": "回收装备",
+    "Spirit Mastery": "死灵专精",
+    "Titan Ichor": "泰坦之血",
+    "Titan Quest II": "泰坦之旅 2"
+  },
   "locale": "zh-CN",
   "schema_version": 1,
   "sources": [

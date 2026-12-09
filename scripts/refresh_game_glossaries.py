@@ -81,11 +81,18 @@ class PoEEntries(HTMLParser):
         self.records = defaultdict(set)
         self.in_type_line = False
         self.in_strong = False
+        self.in_figure_caption = False
+        self.in_table_heading = False
+        self.in_monster_table = False
 
     def handle_starttag(self, tag, items):
         attrs = dict(items)
         if tag == "strong":
             self.in_strong = True
+        if tag == "figcaption":
+            self.in_figure_caption = True
+        if tag == "th":
+            self.in_table_heading = True
         if tag == "span" and self.current and "uniqueTypeLine" in (attrs.get("class") or "").split():
             self.in_type_line = True
         if tag != "a":
@@ -93,6 +100,11 @@ class PoEEntries(HTMLParser):
         self.in_type_line = False
         classes = set((attrs.get("class") or "").split())
         hover = unquote(attrs.get("data-hover") or "")
+        path = urlsplit(attrs.get("href") or "")
+        parts = path.path.strip("/").split("/")
+        if len(parts) == 2 and parts[0] in {"cn", "us"}:
+            parts = parts[1:]
+        slug = unquote(parts[0]) if len(parts) == 1 and parts[0] and not path.netloc else ""
         valid = (
             (self.category in ("gems", "support") and ("GemEffects" in hover or (bool(hover) and bool(classes & _GEM_LINK_CLASSES))))
             or (self.category == "unique" and "UniqueItem" in classes)
@@ -101,20 +113,29 @@ class PoEEntries(HTMLParser):
             or (self.category == "atlas_passives" and "PassiveSkills" in classes and bool(hover))
             or (self.category == "bases" and "whiteitem" in classes and ("BaseItemTypes" in hover or bool(hover)))
             or (self.category == "mercenaries" and self.in_strong)
+            or (self.category == "monsters" and self.in_monster_table and bool(hover))
+            # 基础职业的链接样式类与其页面名相同，只收录职业下方的升华。
+            or (self.category == "ascendancies" and self.in_figure_caption and bool(hover)
+                and bool(classes) and slug not in classes)
         )
-        path = urlsplit(attrs.get("href") or "")
-        parts = path.path.strip("/").split("/")
-        if len(parts) == 2 and parts[0] in {"cn", "us"}:
-            parts = parts[1:]
-        self.current = (unquote(parts[0]), []) if valid and len(parts) == 1 and parts[0] and not path.netloc else None
+        self.current = (slug, []) if valid and slug else None
 
     def handle_data(self, data):
+        # 怪物页还列有词缀和等级表，只有带 Spectre 列的表提供怪物名称。
+        if self.category == "monsters" and self.in_table_heading and data.strip() == "Spectre":
+            self.in_monster_table = True
         if self.current and not self.in_type_line:
             self.current[1].append(data)
 
     def handle_endtag(self, tag):
         if tag == "strong":
             self.in_strong = False
+        if tag == "figcaption":
+            self.in_figure_caption = False
+        if tag == "th":
+            self.in_table_heading = False
+        if tag == "table":
+            self.in_monster_table = False
         if tag == "span" and self.in_type_line:
             self.in_type_line = False
         if tag == "a" and self.current:
@@ -160,6 +181,27 @@ def add_poe1_names(pack: Dictionary, source: Sources):
         pack.add(f"{category}_{page.lower()}" if category == "bases" else category, urls, *languages, minimum=minimum)
 
 
+def add_poe2_names(pack: Dictionary, source: Sources):
+    names = Dictionary()
+    for category, page, minimum in (("monsters", "Monster", 300), ("ascendancies", "Ascendancy_class", 15)):
+        urls = tuple(f"https://poe2db.tw/{locale}/{page}" for locale in ("us", "cn"))
+        english, chinese = (
+            poe_entries(source.get(url, f"poe2_{locale}_{page}"), category)
+            for locale, url in zip(("us", "cn"), urls)
+        )
+        if category == "monsters":
+            # 单词怪物名可能也是普通叙述用词，确认后再放入人工补充词条。
+            english = {key: name for key, name in english.items() if re.search(r"[\s-]", name)}
+        names.add(category, urls, english, chinese, minimum=minimum)
+
+    # 怪物名与已有宝石等条目重名时，沿用已有译名。
+    existing = {name.casefold() for name in pack.terms}
+    for name, translations in names.terms.items():
+        if name.casefold() not in existing:
+            pack.terms[name].update(translations)
+    pack.sources.extend(names.sources)
+
+
 def poe(source: Sources, number: int):
     site = "https://poedb.tw" if number == 1 else "https://poe2db.tw"
     trade = "trade" if number == 1 else "trade2"
@@ -177,6 +219,8 @@ def poe(source: Sources, number: int):
         pack.add(category, (en, zh), en_entries, zh_entries, minimum=minimum)
     if number == 1:
         add_poe1_names(pack, source)
+    else:
+        add_poe2_names(pack, source)
     en = f"https://www.pathofexile.com/api/{trade}/data/stats"
     zh = f"https://poe.game.qq.com/api/{trade}/data/stats"
     en_stats = trade_stats(source.get(en, f"poe{number}_en_stats"))

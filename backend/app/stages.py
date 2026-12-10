@@ -58,7 +58,12 @@ STAGES: tuple[StageSpec, ...] = (
     StageSpec(
         "tts",
         "Speech synthesis",
-        outputs=("segments/tts/*.wav", "segments/tts/*/*.wav", "metadata/tts.indextts25.json"),
+        outputs=(
+            "segments/tts/*.wav",
+            "segments/tts/*/*.wav",
+            "metadata/tts.indextts25.json",
+            "metadata/tts_quality_guard.json",
+        ),
     ),
     StageSpec(
         "merge_audio",

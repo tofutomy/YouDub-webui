@@ -62,6 +62,66 @@ def release_model() -> None:
         pass
 
 
+def _synthesize_item(
+    model,
+    item: dict,
+    index: int,
+    vocals_dir: Path,
+    reference: Path,
+    *,
+    use_hifi: bool,
+    short_ref_window: bool,
+    min_reference_ms: int,
+    text_normalize: bool,
+    target_language: str | None,
+    cfg: float,
+    steps: int,
+) -> tuple[np.ndarray, int] | None:
+    """用给定参考音频合成单句波形，空文本或仅含括号备注时返回 None。"""
+    from ._tts_text_normalize import prepare_tts_text
+
+    text = item.get("dst") or item.get("zh", "")
+    # 仅改写送入语音合成的文本（去除括号备注，按需词条口语化），不修改译文与字幕文件
+    text = prepare_tts_text(
+        text,
+        target_language=item.get("dst_lang") or target_language,
+        text_normalize=text_normalize,
+    )
+    if not text:
+        return None
+    if use_hifi:
+        own_ref = vocals_dir / f"{index:04d}.wav"
+        src_text = (item.get("src") or "").strip()
+        own_valid = own_ref.is_file() and (
+            not short_ref_window or sf.info(own_ref).duration * 1000 >= min_reference_ms
+        )
+        if own_valid and src_text:
+            # Hi-Fi 模式保持 prompt 音频与本句原文严格一致，同时用参考音频稳住音色
+            wav = model.generate(
+                text=text,
+                prompt_wav_path=str(own_ref),
+                prompt_text=src_text,
+                reference_wav_path=str(reference),
+                cfg_value=cfg,
+                inference_timesteps=steps,
+            )
+        else:
+            wav = model.generate(
+                text=text,
+                reference_wav_path=str(reference),
+                cfg_value=cfg,
+                inference_timesteps=steps,
+            )
+    else:
+        wav = model.generate(
+            text=text,
+            reference_wav_path=str(reference),
+            cfg_value=cfg,
+            inference_timesteps=steps,
+        )
+    return wav, model.tts_model.sample_rate
+
+
 def generate_tts(
     translation_file: Path,
     vocals_dir: Path,
@@ -72,9 +132,10 @@ def generate_tts(
     short_ref_window: bool = True,
     text_normalize: bool = False,
     target_language: str | None = None,
+    timbre_guard: bool | None = None,
 ) -> Path:
+    from ._tts_quality_guard import guard_and_retry_tts, is_timbre_guard_enabled
     from ._tts_reference import ReferenceWindowResolver
-    from ._tts_text_normalize import prepare_tts_text
     from .dubbing_translation import dubbing_segment_dir
 
     output_dir = dubbing_segment_dir(session, translation_file, "tts")
@@ -89,7 +150,11 @@ def generate_tts(
 
     model = _load_model()
     min_reference_ms = int(os.getenv("VOXCPM_MIN_REFERENCE_MS", "1200"))
+    cfg = float(os.getenv("VOXCPM_CFG_VALUE", "2.0"))
+    steps = int(os.getenv("VOXCPM_INFERENCE_TIMESTEPS", "10"))
     use_hifi = tts_mode == "hifi_clone"
+    guard_enabled = is_timbre_guard_enabled() if timbre_guard is None else bool(timbre_guard)
+    generated_any = False
 
     with ReferenceWindowResolver(
         items,
@@ -101,55 +166,71 @@ def generate_tts(
         for index, item in enumerate(items, start=1):
             output_file = output_dir / f"{index:04d}.wav"
             if not output_file.exists():
+                generated_any = True
                 reference, _ = ref_resolver.resolve(index)
-                cfg = float(os.getenv("VOXCPM_CFG_VALUE", "2.0"))
-                steps = int(os.getenv("VOXCPM_INFERENCE_TIMESTEPS", "10"))
-                text = item.get("dst") or item.get("zh", "")
-                # 仅改写送入语音合成的文本（去除括号备注，按需词条口语化），不修改译文与字幕文件
-                text = prepare_tts_text(
-                    text,
-                    target_language=item.get("dst_lang") or target_language,
+                synthesized = _synthesize_item(
+                    model,
+                    item,
+                    index,
+                    vocals_dir,
+                    reference,
+                    use_hifi=use_hifi,
+                    short_ref_window=short_ref_window,
+                    min_reference_ms=min_reference_ms,
                     text_normalize=text_normalize,
+                    target_language=target_language,
+                    cfg=cfg,
+                    steps=steps,
                 )
-                if not text:
+                if synthesized is None:
                     # 整句为空或仅含括号备注时写出极短静音，避免空文本送入模型
                     sf.write(
                         output_file,
                         np.zeros(int(model.tts_model.sample_rate * 0.1), dtype=np.float32),
                         model.tts_model.sample_rate,
                     )
-                elif use_hifi:
-                    own_ref = vocals_dir / f"{index:04d}.wav"
-                    src_text = (item.get("src") or "").strip()
-                    own_valid = own_ref.is_file() and (not short_ref_window or sf.info(own_ref).duration * 1000 >= min_reference_ms)
-                    if own_valid and src_text:
-                        # Hi-Fi 模式保持 prompt 音频与本句原文严格一致，同时用扩窗参考稳住音色
-                        wav = model.generate(
-                            text=text,
-                            prompt_wav_path=str(own_ref),
-                            prompt_text=src_text,
-                            reference_wav_path=str(reference),
-                            cfg_value=cfg,
-                            inference_timesteps=steps,
-                        )
-                    else:
-                        wav = model.generate(
-                            text=text,
-                            reference_wav_path=str(reference),
-                            cfg_value=cfg,
-                            inference_timesteps=steps,
-                        )
                 else:
-                    wav = model.generate(
-                        text=text,
-                        reference_wav_path=str(reference),
-                        cfg_value=cfg,
-                        inference_timesteps=steps,
-                    )
-                if text:
-                    sf.write(output_file, wav, model.tts_model.sample_rate)
+                    sf.write(output_file, synthesized[0], synthesized[1])
             if progress_callback:
-                progress = round(index / total * 100)
+                max_loop_pct = 95 if (guard_enabled and total >= 4) else 100
+                progress = round(index / total * max_loop_pct)
                 progress_callback(progress, f"Prepared {index}/{total} TTS clips")
+
+        # 趁 VoxCPM2 仍在显存内执行全片音色一致性体检，仅对漂移句自动重抽择优
+        if guard_enabled and generated_any and total >= 4:
+            def _retry_candidate(idx: int, ref_path: Path, attempt: int, cfg_delta: float):
+                return _synthesize_item(
+                    model,
+                    items[idx - 1],
+                    idx,
+                    vocals_dir,
+                    ref_path,
+                    use_hifi=use_hifi,
+                    short_ref_window=short_ref_window,
+                    min_reference_ms=min_reference_ms,
+                    text_normalize=text_normalize,
+                    target_language=target_language,
+                    cfg=min(3.5, cfg + cfg_delta),
+                    steps=steps,
+                )
+
+            summary = guard_and_retry_tts(
+                items,
+                vocals_dir,
+                output_dir,
+                session,
+                resolve_reference=ref_resolver.resolve,
+                synthesize_candidate=_retry_candidate,
+                progress_callback=progress_callback,
+                report_path=session / "metadata" / "tts_quality_guard.json",
+            )
+            if progress_callback:
+                if summary.detected_count:
+                    progress_callback(
+                        100,
+                        f"TTS 完成（音色质检发现 {summary.detected_count} 句漂移，自动修复 {summary.repaired_count} 句）",
+                    )
+                else:
+                    progress_callback(100, f"Prepared {total}/{total} TTS clips")
 
     return output_dir

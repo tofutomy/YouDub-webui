@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 import soundfile as sf
 
 from backend.app.adapters import voxcpm
@@ -37,13 +38,13 @@ def test_short_reference_expands_with_adjacent_same_speaker_and_keeps_current_at
     sf.write(vocals_dir / "0003.wav", _voice_tone(4.0, sr, freq=150.0, amp=0.15), sr)
 
     items = [
-        {"start_time": 0, "end_time": 4000, "speaker": "1", "dst": "第一句"},
-        {"start_time": 4100, "end_time": 5700, "speaker": "1", "dst": "短的第二句"},
-        {"start_time": 5800, "end_time": 9800, "speaker": "1", "dst": "第三句"},
+        {"start_time": 0, "end_time": 4000, "speaker": "A", "dst": "第一句"},
+        {"start_time": 4100, "end_time": 5700, "speaker": "A", "dst": "短的第二句"},
+        {"start_time": 5800, "end_time": 9800, "speaker": "A", "dst": "第三句"},
     ]
 
     with ReferenceWindowResolver(
-        items, vocals_dir, session, enabled=True, min_reference_ms=1200, fallback=vocals_dir / "0001.wav",
+        items, vocals_dir, session, enabled=True, min_reference_ms=1200,
     ) as resolver:
         ref1, unmodified1 = resolver.resolve(1)
         ref2, unmodified2 = resolver.resolve(2)
@@ -95,7 +96,7 @@ def test_short_reference_window_blocks_speaker_change_turn_marker_gap_and_pitch_
     ]
 
     with ReferenceWindowResolver(
-        items, vocals_dir, session, enabled=True, min_reference_ms=1200, fallback=vocals_dir / "0001.wav",
+        items, vocals_dir, session, enabled=True, min_reference_ms=1200,
     ) as resolver:
         # 第 2 句：前句 speaker 不同，后句间隔 3300ms > 1500ms -> 不应扩窗
         ref2, unmodified2 = resolver.resolve(2)
@@ -123,8 +124,8 @@ def test_voxcpm_generate_tts_respects_short_ref_window_toggle_and_hifi_prompt_al
         json.dumps(
             {
                 "translation": [
-                    {"src": "First long sentence.", "dst": "第一句长句。", "start_time": 0, "end_time": 4000, "speaker": "1"},
-                    {"src": "Short line.", "dst": "短句。", "start_time": 4100, "end_time": 5700, "speaker": "1"},
+                    {"src": "First long sentence.", "dst": "第一句长句。", "start_time": 0, "end_time": 4000, "speaker": "A"},
+                    {"src": "Short line.", "dst": "短句。", "start_time": 4100, "end_time": 5700, "speaker": "A"},
                 ]
             },
             ensure_ascii=False,
@@ -163,3 +164,24 @@ def test_voxcpm_generate_tts_respects_short_ref_window_toggle_and_hifi_prompt_al
     )
     assert calls[1]["reference_wav_path"] == str(vocals_dir / "0002.wav")
     assert calls[1]["_ref_dur"] < 2.0
+
+
+def test_short_reference_never_borrows_another_speaker_or_unconfirmed_default(tmp_path):
+    for number, duration in enumerate((4.0, 0.75, 0.8, 3.0), 1):
+        sf.write(tmp_path / f"{number:04d}.wav", _voice_tone(duration), 16000)
+    rows = [{"speaker": speaker} for speaker in ("spk-01", "spk-02", "spk-03", "spk-02")]
+
+    with ReferenceWindowResolver(rows, tmp_path, None, enabled=False) as resolver:
+        assert resolver.resolve(2) == (tmp_path / "0002.wav", True)
+        with pytest.raises(ValueError, match="第 2 句"):
+            (tmp_path / "0002.wav").rename(tmp_path / "removed.wav")
+            resolver.resolve(2)
+    (tmp_path / "removed.wav").rename(tmp_path / "0002.wav")
+    with ReferenceWindowResolver(rows, tmp_path, None, enabled=True) as resolver:
+        assert resolver.resolve(2) == (tmp_path / "0004.wav", False)
+        assert resolver.resolve(3) == (tmp_path / "0003.wav", True)
+
+    for row in rows:
+        row["speaker"] = "1"
+    with ReferenceWindowResolver(rows, tmp_path, None, enabled=True) as resolver:
+        assert resolver.resolve(2) == (tmp_path / "0002.wav", True)

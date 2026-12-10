@@ -315,6 +315,7 @@ def fix_asr_sentences(asr_file: Path, session: Path,
                      language: str = "en",
                      filter_fillers: bool = False, *,
                      merge_short_sentences: bool = False,
+                     speaker_timeline=None,
                      asr_model: str = "",
                      ) -> Path:
     output_file = session / "metadata" / "asr_fixed.json"
@@ -323,7 +324,7 @@ def fix_asr_sentences(asr_file: Path, session: Path,
 
     data = json.loads(Path(asr_file).read_text(encoding="utf-8"))
     from ._asr_punctuation import merge_source_decimal_splits
-    from ._asr_resegment import resegment_utterances
+    from ._asr_resegment import apply_speaker_timeline, resegment_utterances
 
     result = data["result"]
     utterances = merge_source_decimal_splits(result["utterances"], result.get("text") or "")
@@ -335,6 +336,9 @@ def fix_asr_sentences(asr_file: Path, session: Path,
         from .youtube_assets import read_session_cues
 
         turn_starts = [cue.start for cue in read_session_cues(session) if cue.text.startswith(">>")]
+
+    if speaker_timeline is not None:
+        utterances = apply_speaker_timeline(utterances, language, speaker_timeline)
 
     # 利用词级时间戳与原片人声停顿修复句中硬切（无 words 字段时自动透传）
     vocals_file = session / "media" / "audio_vocals.wav"
@@ -376,7 +380,10 @@ def fix_asr_sentences(asr_file: Path, session: Path,
     # --------------------------------------------
 
     if merge_short_sentences:
-        new_utts = _merge_short_segments(new_utts, language, turn_starts)
+        merge_boundaries = turn_starts
+        if speaker_timeline is not None:
+            merge_boundaries = sorted(set(turn_starts + speaker_timeline.changes))
+        new_utts = _merge_short_segments(new_utts, language, merge_boundaries)
 
     padded = _apply_padding(new_utts, duration, start_pad, end_pad)
     payload = {

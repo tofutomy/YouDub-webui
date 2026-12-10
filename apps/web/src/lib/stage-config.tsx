@@ -13,10 +13,12 @@ import {
   StopAfterTranslateCheckbox,
   TtsModeSelect,
   TtsShortRefWindowCheckbox,
+  TtsTextNormalizeCheckbox,
   AddSubtitlesCheckbox,
   EnhanceDubbingAudioSelect,
   FilterFillersCheckbox,
   MergeShortSentencesCheckbox,
+  SpeakerDiarizationCheckbox,
 } from "@/components/stage-config-fields"
 import {
   DEFAULT_ASR_LANGUAGE,
@@ -49,8 +51,10 @@ export const DEFAULT_STAGE_CONFIG: StageConfig = {
   stop_after_translate: false,
   filter_fillers: false,
   merge_short_sentences: true,
+  speaker_diarization: false,
   tts_mode: "controllable_clone",
   tts_short_ref_window: true,
+  tts_text_normalize: false,
   translate_provider_id: "",
   translation_glossary: "auto",
   translation_terms: "",
@@ -72,8 +76,10 @@ export function configFromTask(task: Task, schema?: TaskConfigSchema | null): St
     stop_after_translate: task.stop_after_translate === 1,
     filter_fillers: task.filter_fillers === 1,
     merge_short_sentences: task.merge_short_sentences !== 0,
+    speaker_diarization: task.speaker_diarization === 1,
     tts_mode: task.tts_mode || "controllable_clone",
     tts_short_ref_window: task.tts_short_ref_window !== 0,
+    tts_text_normalize: task.tts_text_normalize === 1,
     translate_provider_id: task.translate_provider_id || "",
     translation_glossary: task.translation_glossary || "auto",
     translation_terms: task.translation_terms || "",
@@ -168,6 +174,15 @@ export const STAGE_FIELDS: Record<string, StageFieldDef[]> = {
       ),
     },
     {
+      keys: ["speaker_diarization"],
+      render: ({ config, onChange }) => (
+        <SpeakerDiarizationCheckbox
+          checked={config.speaker_diarization}
+          onChange={(v) => onChange({ speaker_diarization: v })}
+        />
+      ),
+    },
+    {
       keys: ["merge_short_sentences"],
       render: ({ config, onChange }) => (
         <MergeShortSentencesCheckbox
@@ -250,6 +265,15 @@ export const STAGE_FIELDS: Record<string, StageFieldDef[]> = {
         <TtsShortRefWindowCheckbox
           checked={config.tts_short_ref_window}
           onChange={(v) => onChange({ tts_short_ref_window: v })}
+        />
+      ),
+    },
+    {
+      keys: ["tts_text_normalize"],
+      render: ({ config, onChange }) => (
+        <TtsTextNormalizeCheckbox
+          checked={config.tts_text_normalize}
+          onChange={(v) => onChange({ tts_text_normalize: v })}
         />
       ),
     },

@@ -16,7 +16,9 @@ _BOOL_TO_INT = frozenset({
     "stop_after_translate",
     "filter_fillers",
     "merge_short_sentences",
+    "speaker_diarization",
     "tts_short_ref_window",
+    "tts_text_normalize",
 })
 
 
@@ -30,12 +32,14 @@ class TaskConfig(BaseModel):
     validate_translation: bool | None = None
     tts_mode: str | None = None
     tts_short_ref_window: bool | None = None
+    tts_text_normalize: bool | None = None
     translate_provider_id: str | None = None
     translation_glossary: GlossaryId | None = None
     translation_terms: str | None = Field(default=None, max_length=12000)
     stop_after_translate: bool | None = None
     filter_fillers: bool | None = None
     merge_short_sentences: bool | None = None
+    speaker_diarization: bool | None = None
     demucs_model: str | None = None
     demucs_shifts: int | None = None
 
@@ -86,12 +90,14 @@ class TaskConfig(BaseModel):
             validate_translation=bool(task.get("validate_translation")),
             tts_mode=task.get("tts_mode"),
             tts_short_ref_window=task.get("tts_short_ref_window") != 0,
+            tts_text_normalize=bool(task.get("tts_text_normalize")),
             translate_provider_id=task.get("translate_provider_id"),
             translation_glossary=task.get("translation_glossary"),
             translation_terms=task.get("translation_terms"),
             stop_after_translate=bool(task.get("stop_after_translate")),
             filter_fillers=bool(task.get("filter_fillers")),
             merge_short_sentences=task.get("merge_short_sentences") != 0,
+            speaker_diarization=bool(task.get("speaker_diarization")),
             demucs_model=task.get("demucs_model"),
             demucs_shifts=task.get("demucs_shifts"),
         )

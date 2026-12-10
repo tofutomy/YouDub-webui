@@ -86,6 +86,7 @@ export type Task = {
   validate_translation: number | null
   tts_mode: string | null
   tts_short_ref_window: number | null
+  tts_text_normalize: number | null
   translate_provider_id: string | null
   translation_glossary: string | null
   glossary_selection?: {
@@ -98,6 +99,7 @@ export type Task = {
   stop_after_translate: number | null
   filter_fillers: number | null
   merge_short_sentences: number | null
+  speaker_diarization: number | null
   demucs_model: string | null
   demucs_shifts: number | null
 }
@@ -153,12 +155,14 @@ export type StageConfig = {
   validate_translation: boolean
   tts_mode: string
   tts_short_ref_window: boolean
+  tts_text_normalize: boolean
   translate_provider_id: string
   translation_glossary: string
   translation_terms: string
   stop_after_translate: boolean
   filter_fillers: boolean
   merge_short_sentences: boolean
+  speaker_diarization: boolean
   demucs_model: string
   demucs_shifts: number
 }
@@ -216,7 +220,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     ...options,
     headers: {
-      "Content-Type": "application/json",
+      ...(options?.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
       ...(options?.headers || {}),
     },
     cache: "no-store",
@@ -451,4 +455,70 @@ export function finalVideoUrl(taskId: string) {
 
 export function finalVideoDownloadUrl(taskId: string) {
   return `${API_BASE}/api/tasks/${taskId}/artifact/final-video?download=1`
+}
+
+
+export interface IndexVoice {
+  id: string
+  group: "default" | "male" | "female"
+  name: string
+  catalog_id?: string
+}
+
+export interface IndexVoiceSettings {
+  fixed_voice: string
+  voices: IndexVoice[]
+}
+
+export function getIndexVoiceSettings(): Promise<IndexVoiceSettings> {
+  return request("/api/settings/indextts/voices")
+}
+
+export function saveIndexVoiceSettings(settings: IndexVoiceSettings): Promise<IndexVoiceSettings> {
+  const groups = {
+    fixed_voice: settings.fixed_voice,
+    male: settings.voices.filter((voice) => voice.group === "male").map((voice) => voice.id),
+    female: settings.voices.filter((voice) => voice.group === "female").map((voice) => voice.id),
+  }
+  return request("/api/settings/indextts/voices", { method: "PUT", body: JSON.stringify(groups) })
+}
+
+export async function prepareIndexVoicePreview(id: string): Promise<string> {
+  const path = `/api/settings/indextts/voices/${encodeURIComponent(id)}/preview`
+  const result = await request<{ version: string }>(path, { method: "POST" })
+  return `${API_BASE}${path}?v=${encodeURIComponent(result.version)}`
+}
+
+
+export interface IndexLibraryVoice {
+  id: string
+  catalog_id: string
+  name: string
+  group: "male" | "female"
+  categories: string[]
+  language: string
+  style?: string
+  description?: string
+  tags?: string[]
+  sample_url: string
+}
+
+export interface IndexVoiceSource {
+  id: string
+  name: string
+  url: string
+  voices: IndexLibraryVoice[]
+}
+
+export function getIndexVoiceLibrary(): Promise<{ sources: IndexVoiceSource[] }> {
+  return request("/api/settings/indextts/voice-library")
+}
+
+export function addIndexVoiceReference(catalogId: string, file?: File): Promise<IndexVoice> {
+  const body = file ? new FormData() : undefined
+  if (file) body?.set("file", file)
+  return request(`/api/settings/indextts/voice-library/${encodeURIComponent(catalogId)}/reference`, {
+    method: "POST",
+    body,
+  })
 }

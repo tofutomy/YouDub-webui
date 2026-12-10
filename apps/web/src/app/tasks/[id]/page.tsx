@@ -114,6 +114,7 @@ export default function TaskDetailPage({ params }: { params: Promise<{ id: strin
   const [rerunStageTarget, setRerunStageTarget] = useState<string | null>(null)
   const [rerunStaging, setRerunStaging] = useState(false)
   const [rerunStageError, setRerunStageError] = useState("")
+  const [enableRerunDiarization, setEnableRerunDiarization] = useState(true)
   const [rerunSingleOpen, setRerunSingleOpen] = useState(false)
   const [rerunSingleTarget, setRerunSingleTarget] = useState<string | null>(null)
   const [rerunSingleIng, setRerunSingleIng] = useState(false)
@@ -193,11 +194,19 @@ export default function TaskDetailPage({ params }: { params: Promise<{ id: strin
     }
   }
 
+  const indexTtsUsesOneVoice = task?.tts_mode === "indextts25" && !task.speaker_diarization
+  const canEnableRerunDiarization = indexTtsUsesOneVoice &&
+    ["download", "separate", "asr", "asr_fix"].includes(rerunStageTarget ?? "")
+
   const handleRerunStage = async () => {
     if (!rerunStageTarget) return
     setRerunStaging(true)
     setRerunStageError("")
     try {
+      if (canEnableRerunDiarization && enableRerunDiarization) {
+        const updated = await updateTaskConfig(id, { speaker_diarization: true })
+        setTask(updated)
+      }
       const next = await rerunStage(id, rerunStageTarget)
       setRerunStageOpen(false)
       setRerunStageTarget(null)
@@ -552,6 +561,22 @@ export default function TaskDetailPage({ params }: { params: Promise<{ id: strin
               onOpenChange={setRerunStageOpen}
               title={t.task.rerunStageTitle}
               description={t.task.rerunStageDescription}
+              details={canEnableRerunDiarization ? (
+                <div className="space-y-1.5 rounded-md border p-3">
+                  <label className="flex items-center gap-2 text-sm font-medium">
+                    <input
+                      type="checkbox"
+                      checked={enableRerunDiarization}
+                      disabled={rerunStaging}
+                      onChange={(event) => setEnableRerunDiarization(event.target.checked)}
+                    />
+                    {t.task.rerunEnableSpeakerDiarization}
+                  </label>
+                  <p className="text-xs text-muted-foreground">{t.task.rerunSpeakerDiarizationHelp}</p>
+                </div>
+              ) : indexTtsUsesOneVoice ? (
+                <p className="text-sm text-muted-foreground">{t.task.rerunSpeakerDiarizationStart}</p>
+              ) : undefined}
               confirmLabel={t.task.confirmRerun}
               busyLabel={t.task.rerunningStage}
               busy={rerunStaging}

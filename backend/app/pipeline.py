@@ -287,8 +287,12 @@ class PipelineRunner:
                     dubbing_segment_dir(session, translation, "vocals"), "vocals_dir",
                 )
             else:
+                from .adapters.indextts import get_indextts_output_dir, is_indextts_mode
+
+                directory = (get_indextts_output_dir(session) if is_indextts_mode(task.get("tts_mode"))
+                             else dubbing_segment_dir(session, translation, "tts"))
                 self.artifacts.tts_dir = _require_existing(
-                    dubbing_segment_dir(session, translation, "tts"), "tts_dir",
+                    directory, "tts_dir",
                 )
             return
         if stage == "merge_audio":
@@ -451,10 +455,20 @@ class PipelineRunner:
         before = len(_json.loads(asr_file.read_text(encoding="utf-8"))["result"]["utterances"])
         source = get_source_for_task(task)
         do_filter = bool(task.get("filter_fillers"))
+        speaker_timeline = None
+        if task.get("speaker_diarization"):
+            from .adapters.speaker_diarization import get_speaker_timeline
+
+            vocals = _require(self.artifacts.vocals_file, "vocals_file")
+            self.stage_message("asr_fix", "正在从原人声区分说话人")
+            speaker_timeline = get_speaker_timeline(vocals, session)
+            speakers = {turn.speaker for turn in speaker_timeline.turns}
+            self.stage_message("asr_fix", f"音频分人：{len(speakers)} 人，{len(speaker_timeline.turns)} 个发言段")
         self.artifacts.asr_fixed_file = fix_asr_sentences(
             asr_file, session, language=source.asr_language,
             filter_fillers=do_filter,
             merge_short_sentences=task.get("merge_short_sentences") != 0,
+            speaker_timeline=speaker_timeline,
             asr_model=task.get("asr_model") or "",
         )
         glossary_id = task.get("translation_glossary")
@@ -562,26 +576,53 @@ class PipelineRunner:
         vocals_file = _require(self.artifacts.vocals_file, "vocals_file")
         translation_file = _require(self.artifacts.translation_file, "translation_file")
         enhance_dubbing_audio = normalize_dubbing_enhance_mode(task.get("enhance_dubbing_audio"))
+        speaker_timeline = None
+        if task.get("speaker_diarization"):
+            from .adapters.speaker_diarization import read_speaker_timeline
+
+            speaker_timeline = read_speaker_timeline(session)
+            if speaker_timeline is None:
+                raise ValueError("缺少音频分人结果，请从句子划分阶段重跑。")
         self.artifacts.vocals_dir = split_audio_by_translation(
             vocals_file,
             translation_file,
             session,
             enhance_dubbing_audio=enhance_dubbing_audio,
+            speaker_timeline=speaker_timeline,
         )
         polish_tag = "" if enhance_dubbing_audio == "off" else f" (+pre-polish:{enhance_dubbing_audio})"
         self.stage_message("split_audio", f"Created vocal reference segments{polish_tag}")
 
     def _tts(self, task: dict) -> None:
+        from .adapters.indextts import is_indextts_mode
         from .adapters.qwen3_tts import is_qwen3_tts_mode
 
         session = _require(self.artifacts.session, "session")
         translation_file = _require(self.artifacts.translation_file, "translation_file")
         vocals_dir = _require(self.artifacts.vocals_dir, "vocals_dir")
+        source = get_source_for_task(task)
         tts_mode = task.get("tts_mode")
-        if is_qwen3_tts_mode(tts_mode):
+        text_normalize = bool(task.get("tts_text_normalize"))
+        if is_indextts_mode(tts_mode):
+            from .adapters.indextts import generate_tts as generate_indextts
+
+            def check_cancelled() -> None:
+                if worker.is_stop_requested(self.task_id):
+                    raise PipelineStopped(STOPPED_MESSAGE)
+
+            per_speaker = bool(task.get("speaker_diarization"))
+            voice_mode = "按说话人选音色" if per_speaker else "全片使用同一固定音色"
+            self.stage_message("tts", f"Using IndexTTS 2.5 (target={source.target_language})，{voice_mode}")
+            self.artifacts.tts_dir = generate_indextts(
+                translation_file, vocals_dir, session, target_language=source.target_language,
+                speaker_diarization=per_speaker,
+                text_normalize=text_normalize,
+                progress_callback=lambda progress, message: self.stage_progress("tts", progress, message),
+                check_cancelled=check_cancelled,
+            )
+        elif is_qwen3_tts_mode(tts_mode):
             from .adapters.qwen3_tts import generate_tts as generate_qwen3_tts, release_model as release_qwen3_tts
 
-            source = get_source_for_task(task)
             self.stage_message("tts", f"Using Qwen3-TTS ({tts_mode}, target={source.target_language})")
             try:
                 self.artifacts.tts_dir = generate_qwen3_tts(
@@ -590,6 +631,8 @@ class PipelineRunner:
                     session,
                     tts_mode=tts_mode,
                     target_language=source.target_language,
+                    short_ref_window=task.get("tts_short_ref_window") != 0,
+                    text_normalize=text_normalize,
                     progress_callback=lambda progress, message: self.stage_progress("tts", progress, message),
                 )
             finally:
@@ -605,6 +648,8 @@ class PipelineRunner:
                     session,
                     tts_mode=tts_mode,
                     short_ref_window=short_ref_window,
+                    text_normalize=text_normalize,
+                    target_language=source.target_language,
                     progress_callback=lambda progress, message: self.stage_progress("tts", progress, message),
                 )
             finally:

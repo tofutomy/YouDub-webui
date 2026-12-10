@@ -101,3 +101,86 @@ def test_caption_preserves_a_different_valid_term_and_meaning_changes():
     glossary = select_glossary("poe1", {})
     assert correct_terms([utterance], [Cue(0, 4700, target)], automatic=False, glossary=glossary) == []
     assert utterance["text"] == source
+
+
+def test_caption_alignment_carries_canonical_names_into_translation():
+    from backend.app.adapters.game_term_correction import confirmed_spellings, confirmed_terms, reconcile_game_term_translations
+
+    utterances = [
+        {"start_time": 1000, "end_time": 4500, "text": "the damage roughly was halved."},
+        {"start_time": 4500, "end_time": 8500, "text": "crosswall goes from three charges to one."},
+        {"start_time": 9000, "end_time": 12000, "text": "at base speed bolt shatter grants endurance charges now."},
+        {"start_time": 13000, "end_time": 16000,
+         "text": "fireball firestorm and og all got their base damage increased."},
+        {"start_time": 17000, "end_time": 20000,
+         "text": "we get three hundred sixty-three more. galator brutes deal twenty percent more with a much lower cooldown."},
+    ]
+    cues = [
+        Cue(1000, 4850, "the damage roughly was halved. Frost Wall"),
+        Cue(4870, 8500, "goes [music] from three charges to one."),
+        Cue(9000, 10530, "at base speed Bone"),
+        Cue(10540, 12000, "shatter grants endurance charges now."),
+        Cue(13000, 16000, "fireball fire storm and Arc all got their base damage increased."),
+        Cue(17000, 20000, "we get 363 more. Skeletal Brutes deal 20% more with a much lower cooldown."),
+    ]
+    glossary = select_glossary("poe2", {})
+    edits = correct_terms(utterances, cues, automatic=True, glossary=glossary)
+
+    assert [(edit["from"], edit["to"]) for edit in edits] == [
+        ("crosswall", "Frost Wall"), ("bolt shatter", "Boneshatter"), ("og", "Arc"),
+        ("galator brutes", "Skeletal Brutes"),
+    ]
+    assert utterances[4]["text"] == (
+        "we get three hundred sixty-three more. Skeletal Brutes deal twenty percent more with a much lower cooldown."
+    )
+    assert edits[1]["caption_term"] == "Bone shatter"
+    data = {"source_caption_corrections": edits}
+    texts = [row["text"] for row in utterances]
+    confirmed = confirmed_terms(data, texts, glossary)
+    assert confirmed[3] == [("Arc", "电弧")]
+    assert confirmed[4] == [("Skeletal Brute", "魔侍蛮兵")]
+
+    translations = ["伤害减半", "crosswall 现在只有一次充能", "Bolt Shatter 现在给予耐力球",
+                    "火球和 og 都增强了", "Galator Brutes 的伤害增加了"]
+    reconcile_game_term_translations(utterances, texts, translations, glossary, confirmed,
+                                     observed=confirmed_spellings(data, confirmed), cues=cues)
+    assert translations[1:] == ["冰墙 现在只有一次充能", "七伤破 现在给予耐力球",
+                                "火球和 电弧 都增强了", "魔侍蛮兵 的伤害增加了"]
+
+
+def test_caption_alignment_requires_term_evidence_and_a_unique_local_slot():
+    source = (
+        "the way i see og clearly makes this helpful. "
+        "we get three hundred sixty-three more. galator brutes deal twenty percent more with a lower cooldown. "
+        "we get three hundred sixty-three more. galator brutes deal twenty percent more with a lower cooldown. "
+        "you go into holoform at this point and leave."
+    )
+    target = (
+        "the way i see Arc clearly makes this helpful. "
+        "we get 363 more. Skeletal Brutes deal 20% more with a lower cooldown. "
+        "we get 363 more. Skeletal Brutes deal 20% more with a lower cooldown. "
+        "you go into Hall of Fame at this point and leave."
+    )
+    row = {"start_time": 0, "end_time": 12_000, "text": source}
+    result = correct_terms([row], [Cue(0, 12_000, target)], automatic=True, glossary=select_glossary("poe2", {}))
+
+    assert result == []
+    assert row["text"] == source
+
+
+def test_caption_alignment_preserves_articles_and_avoids_unconfirmed_expansions():
+    source = (
+        "the one that has caught my attention is the wall standard because it helps out. "
+        "there is one support that helps out with this as well. "
+        "blade conduit can be pressed to create shot ground for cyclone to pick up."
+    )
+    target = (
+        "the one that has caught my attention is Vaal Standard because it helps out. "
+        "there is one support gem that helps out with this as well. "
+        "blade conduit can be pressed to create shock ground for cyclone to pick up."
+    )
+    row = {"start_time": 0, "end_time": 12000, "text": source}
+    result = correct_terms([row], [Cue(0, 12000, target)], automatic=True, glossary=select_glossary("poe2", {}))
+
+    assert [(edit["from"], edit["to"]) for edit in result] == [("wall standard", "Vaal Standard")]
+    assert row["text"] == source.replace("wall standard", "Vaal Standard")

@@ -640,6 +640,55 @@ def _repair_spurious_period_boundaries(
     return repaired
 
 
+def apply_speaker_timeline(utterances, language, timeline):
+    """先按换人断开可用的词流，再把音频说话人标签写给后续分句。"""
+    result = []
+    changes = timeline.changes
+    for index, utterance in enumerate(utterances):
+        start, end = int(utterance["start_time"]), int(utterance["end_time"])
+        speaker = timeline.speaker_at(start, end)
+        if any(start < boundary < end for boundary in changes) and _has_valid_words(utterance, language):
+            groups = []
+            for word in utterance["words"]:
+                label = timeline.speaker_at(int(word["start_time"]), int(word["end_time"]))
+                if groups and (label is None or groups[-1][0] in (None, label)):
+                    groups[-1][1].append(word)
+                    if groups[-1][0] is None and label is not None:
+                        groups[-1][0] = label
+                else:
+                    groups.append([label, [word]])
+            if language == "en":
+                for (_, head), (_, tail) in zip(groups, groups[1:]):
+                    if not head or not tail:
+                        continue
+                    word = tail[0]
+                    gap = int(word["start_time"]) - int(head[-1]["end_time"])
+                    near_change = any(abs(int(word["start_time"]) - cut) < 120 for cut in changes)
+                    # 换人点可能略早。把紧接介词并结束上一句的词留给上一位说话人。
+                    if (near_change and gap < 100
+                            and _normalize_word_token(head[-1]["text"]) in (_EN_PREPOSITIONS | _EN_DETERMINERS)
+                            and _ends_with_terminal_punct(word["text"])):
+                        head.append(tail.pop(0))
+                groups = [group for group in groups if group[1]]
+            if len(groups) > 1:
+                for group, (label, words) in enumerate(groups):
+                    row = _build_utterance(words, utterance, language)
+                    if row is not None:
+                        result.append(_set_audio_speaker(row, label or f"unknown-{index}-{group}"))
+                continue
+            if groups and groups[0][0] is not None:
+                speaker = groups[0][0]
+        result.append(_set_audio_speaker(utterance, speaker or f"unknown-{index}"))
+    return result
+
+
+def _set_audio_speaker(utterance, speaker):
+    row = {**utterance, "speaker": speaker}
+    if isinstance(row.get("additions"), dict):
+        row["additions"] = {**row["additions"], "speaker": speaker}
+    return row
+
+
 def resegment_utterances(
     utterances: list[dict[str, Any]],
     language: str = "en",

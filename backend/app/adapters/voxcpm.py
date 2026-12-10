@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Callable
 
 import soundfile as sf
-from pydub import AudioSegment
 
 from ..config import MODEL_CACHE_DIR
 
@@ -62,16 +61,6 @@ def release_model() -> None:
         pass
 
 
-def _fallback_reference(vocals_dir: Path, min_ms: int) -> Path:
-    files = sorted(vocals_dir.glob("*.wav"))
-    if not files:
-        raise FileNotFoundError("No vocal segments were generated for VoxCPM references.")
-    for path in files:
-        if len(AudioSegment.from_file(path)) >= min_ms:
-            return path
-    return files[0]
-
-
 def generate_tts(
     translation_file: Path,
     vocals_dir: Path,
@@ -80,8 +69,11 @@ def generate_tts(
     progress_callback: Callable[[int, str], None] | None = None,
     *,
     short_ref_window: bool = True,
+    text_normalize: bool = False,
+    target_language: str | None = None,
 ) -> Path:
     from ._tts_reference import ReferenceWindowResolver
+    from ._tts_text_normalize import normalize_tts_text
     from .dubbing_translation import dubbing_segment_dir
 
     output_dir = dubbing_segment_dir(session, translation_file, "tts")
@@ -96,7 +88,6 @@ def generate_tts(
 
     model = _load_model()
     min_reference_ms = int(os.getenv("VOXCPM_MIN_REFERENCE_MS", "1200"))
-    fallback = _fallback_reference(vocals_dir, min_reference_ms)
     use_hifi = tts_mode == "hifi_clone"
 
     with ReferenceWindowResolver(
@@ -105,7 +96,6 @@ def generate_tts(
         session,
         enabled=short_ref_window,
         min_reference_ms=min_reference_ms,
-        fallback=fallback,
     ) as ref_resolver:
         for index, item in enumerate(items, start=1):
             output_file = output_dir / f"{index:04d}.wav"
@@ -114,10 +104,13 @@ def generate_tts(
                 cfg = float(os.getenv("VOXCPM_CFG_VALUE", "2.0"))
                 steps = int(os.getenv("VOXCPM_INFERENCE_TIMESTEPS", "10"))
                 text = item.get("dst") or item.get("zh", "")
+                if text_normalize:
+                    # 仅改写送入语音合成的文本，不修改译文与字幕文件
+                    text = normalize_tts_text(text, target_language=item.get("dst_lang") or target_language)
                 if use_hifi:
                     own_ref = vocals_dir / f"{index:04d}.wav"
                     src_text = (item.get("src") or "").strip()
-                    own_valid = own_ref.exists() and len(AudioSegment.from_file(own_ref)) >= min_reference_ms
+                    own_valid = own_ref.is_file() and (not short_ref_window or sf.info(own_ref).duration * 1000 >= min_reference_ms)
                     if own_valid and src_text:
                         # Hi-Fi 模式保持 prompt 音频与本句原文严格一致，同时用扩窗参考稳住音色
                         wav = model.generate(

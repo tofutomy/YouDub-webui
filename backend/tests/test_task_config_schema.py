@@ -55,10 +55,13 @@ def test_schema_covers_all_task_config_fields_and_dynamic_options(monkeypatch, t
     assert by_id["separate_mode"]["scope"] == "global"
     assert by_id["tts_mode"]["scope"] == "global"
     tts_values = {opt["value"] for opt in by_id["tts_mode"]["options"]}
-    assert {"controllable_clone", "hifi_clone", "qwen3_xvec", "qwen3_icl"}.issubset(tts_values)
+    assert {"controllable_clone", "hifi_clone", "qwen3_xvec", "qwen3_icl", "indextts25"}.issubset(tts_values)
     assert schema["defaults"]["tts_short_ref_window"] is True
     assert by_id["tts_short_ref_window"]["scope"] == "global"
     assert by_id["tts_short_ref_window"]["default"] is True
+    assert schema["defaults"]["tts_text_normalize"] is False
+    assert by_id["tts_text_normalize"]["scope"] == "global"
+    assert by_id["tts_text_normalize"]["default"] is False
     assert by_id["add_subtitles"]["scope"] == "global"
     assert by_id["enhance_dubbing_audio"]["scope"] == "global"
     assert by_id["enhance_dubbing_audio"]["type"] == "select"
@@ -85,6 +88,14 @@ def test_merge_short_sentences_persists_default_and_task_override(monkeypatch, t
     assert database.get_task(task_id)["tts_short_ref_window"] == 0
     assert TaskConfig.from_task_dict(database.get_task(task_id)).tts_short_ref_window is False
 
+    # TTS 词条口语化预处理默认关闭，并支持单任务覆盖开启
+    assert database.get_task(task_id)["tts_text_normalize"] == 0
+    assert TaskConfig.from_task_dict(database.get_task(task_id)).tts_text_normalize is False
+    resp_norm = client.patch(f"/api/tasks/{task_id}/config", json={"tts_text_normalize": True})
+    assert resp_norm.status_code == 200
+    assert database.get_task(task_id)["tts_text_normalize"] == 1
+    assert TaskConfig.from_task_dict(database.get_task(task_id)).tts_text_normalize is True
+
 
 def test_validate_task_config_endpoint(monkeypatch, tmp_path):
     """验证配置校验端点能通过合法配置，并拦截非法自定义术语与语言方向。"""
@@ -103,6 +114,7 @@ def test_validate_task_config_endpoint(monkeypatch, tmp_path):
             "validate_translation": True,
             "translation_terms": "Divine Orb => 神圣石",
             "tts_mode": "hifi_clone",
+            "tts_text_normalize": True,
             "add_subtitles": False,
             "enhance_dubbing_audio": False,
         },
@@ -110,6 +122,7 @@ def test_validate_task_config_endpoint(monkeypatch, tmp_path):
     assert ok.status_code == 200
     assert ok.json()["config"]["demucs_shifts"] == 3
     assert ok.json()["config"]["merge_short_sentences"] is False
+    assert ok.json()["config"]["tts_text_normalize"] is True
     assert ok.json()["config"]["add_subtitles"] is False
     assert ok.json()["config"]["enhance_dubbing_audio"] == "off"
 

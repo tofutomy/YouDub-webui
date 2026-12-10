@@ -228,6 +228,21 @@ export function MergeShortSentencesCheckbox({ checked, onChange }: FilterFillers
   )
 }
 
+export function SpeakerDiarizationCheckbox({ checked, onChange }: FilterFillersCheckboxProps) {
+  const { t } = useI18n()
+  return (
+    <label className="flex cursor-pointer items-center gap-2 text-sm">
+      <input
+        type="checkbox"
+        className="size-4 rounded border-gray-300"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      {t.home.speakerDiarization}
+    </label>
+  )
+}
+
 /* ── TTS Mode Select ── */
 
 interface TtsModeSelectProps {
@@ -246,7 +261,9 @@ export function TtsModeSelect({ id = "tts-mode", value, onChange }: TtsModeSelec
         ? t.home.ttsModeQwen3XvecDesc
         : value === "qwen3_icl"
           ? t.home.ttsModeQwen3IclDesc
-          : t.home.ttsModeControllableDesc
+          : value === "indextts25"
+            ? t.home.ttsModeIndexTtsDesc
+            : t.home.ttsModeControllableDesc
   return (
     <div className="space-y-2">
       <Label htmlFor={id}>{t.home.ttsModeLabel}</Label>
@@ -259,6 +276,7 @@ export function TtsModeSelect({ id = "tts-mode", value, onChange }: TtsModeSelec
           <SelectItem value="hifi_clone">{t.home.ttsModeHifi}</SelectItem>
           <SelectItem value="qwen3_xvec">{t.home.ttsModeQwen3Xvec}</SelectItem>
           <SelectItem value="qwen3_icl">{t.home.ttsModeQwen3Icl}</SelectItem>
+          <SelectItem value="indextts25">{t.home.ttsModeIndexTts}</SelectItem>
         </SelectContent>
       </Select>
       <p className="text-xs text-muted-foreground">{desc}</p>
@@ -278,6 +296,22 @@ export function TtsShortRefWindowCheckbox({ checked, onChange }: FilterFillersCh
         onChange={(e) => onChange(e.target.checked)}
       />
       {t.home.ttsShortRefWindow}
+    </label>
+  )
+}
+
+/** TTS 词条口语化预处理开关（兜底渲染器，Schema 未加载时使用）。 */
+export function TtsTextNormalizeCheckbox({ checked, onChange }: FilterFillersCheckboxProps) {
+  const { t } = useI18n()
+  return (
+    <label className="flex cursor-pointer items-center gap-2 text-sm">
+      <input
+        type="checkbox"
+        className="size-4 rounded border-gray-300"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      {t.home.ttsTextNormalize}
     </label>
   )
 }

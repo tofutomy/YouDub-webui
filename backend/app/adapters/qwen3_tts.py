@@ -16,7 +16,6 @@ from typing import Callable
 
 import numpy as np
 import soundfile as sf
-from pydub import AudioSegment
 
 from ..config import MODEL_CACHE_DIR
 from ._lang_map import LANG_TO_QWEN3
@@ -169,17 +168,6 @@ def release_model() -> None:
     _cleanup_spawn_children()
 
 
-def _fallback_reference(vocals_dir: Path, min_ms: int) -> Path:
-    """挑选首个时长达到下限的人声切片作为兜底参考音频。"""
-    files = sorted(vocals_dir.glob("*.wav"))
-    if not files:
-        raise FileNotFoundError("No vocal segments were generated for Qwen3-TTS references.")
-    for path in files:
-        if len(AudioSegment.from_file(path)) >= min_ms:
-            return path
-    return files[0]
-
-
 def generate_tts(
     translation_file: Path,
     vocals_dir: Path,
@@ -187,9 +175,13 @@ def generate_tts(
     *,
     tts_mode: str | None = None,
     target_language: str | None = None,
+    text_normalize: bool = False,
+    short_ref_window: bool = True,
     progress_callback: Callable[[int, str], None] | None = None,
 ) -> Path:
     """按翻译结果逐句调用 Qwen3-TTS 生成克隆配音切片。"""
+    from ._tts_reference import ReferenceWindowResolver
+    from ._tts_text_normalize import normalize_tts_text
     from .dubbing_translation import dubbing_segment_dir
 
     output_dir = dubbing_segment_dir(session, translation_file, "tts")
@@ -204,60 +196,66 @@ def generate_tts(
 
     model = _load_model()
     min_reference_ms = int(os.getenv("QWEN3_TTS_MIN_REFERENCE_MS", "1200"))
-    fallback = _fallback_reference(vocals_dir, min_reference_ms)
     use_icl = (tts_mode or "").strip().lower() == "qwen3_icl"
-    # 预先缓存兜底参考的纯声纹提示，避免短句反复提取声纹向量
-    fallback_prompt = None
+    borrowed_prompts = {}
+    resolver = ReferenceWindowResolver(items, vocals_dir, session, enabled=short_ref_window,
+                                       min_reference_ms=min_reference_ms)
 
-    for index, item in enumerate(items, start=1):
-        output_file = output_dir / f"{index:04d}.wav"
-        if not output_file.exists():
-            text = (item.get("dst") or item.get("zh") or "").strip()
-            if not text:
-                # 极少数空译文句写出极短静音，避免下游合并阶段缺文件
-                sf.write(output_file, np.zeros(int(_DEFAULT_SILENCE_SR * 0.1), dtype=np.float32), _DEFAULT_SILENCE_SR)
-            else:
-                lang = _resolve_language(item.get("dst_lang") or target_language)
-                own_ref = vocals_dir / f"{index:04d}.wav"
-                used_own_ref = own_ref.exists() and len(AudioSegment.from_file(own_ref)) >= min_reference_ms
-                reference = own_ref if used_own_ref else fallback
-                src_text = (item.get("src") or "").strip()
-
-                # 仅在 ICL 模式且使用本句参考音频并有原文时启用 ICL，防止参考音频与原文错配
-                if use_icl and used_own_ref and src_text:
-                    wavs, sample_rate = model.generate_voice_clone(
-                        text=text,
-                        language=lang,
-                        ref_audio=str(reference),
-                        ref_text=src_text,
-                        x_vector_only_mode=False,
-                        non_streaming_mode=True,
-                    )
-                elif not used_own_ref:
-                    if fallback_prompt is None:
-                        fallback_prompt = model.create_voice_clone_prompt(
-                            ref_audio=str(fallback),
-                            x_vector_only_mode=True,
-                        )
-                    wavs, sample_rate = model.generate_voice_clone(
-                        text=text,
-                        language=lang,
-                        voice_clone_prompt=fallback_prompt,
-                        non_streaming_mode=True,
-                    )
+    with resolver:
+        for index, item in enumerate(items, start=1):
+            output_file = output_dir / f"{index:04d}.wav"
+            if not output_file.exists():
+                text = (item.get("dst") or item.get("zh") or "").strip()
+                if text and text_normalize:
+                    # 仅在配音输入侧做游戏词条口语化预处理，保留原字幕不变
+                    text = normalize_tts_text(text, target_language=item.get("dst_lang") or target_language)
+                if not text:
+                    # 极少数空译文句写出极短静音，避免下游合并阶段缺文件
+                    sf.write(output_file, np.zeros(int(_DEFAULT_SILENCE_SR * 0.1), dtype=np.float32), _DEFAULT_SILENCE_SR)
                 else:
-                    wavs, sample_rate = model.generate_voice_clone(
-                        text=text,
-                        language=lang,
-                        ref_audio=str(reference),
-                        x_vector_only_mode=True,
-                        non_streaming_mode=True,
-                    )
-                wav = np.asarray(wavs[0], dtype=np.float32)
-                sf.write(output_file, wav, sample_rate)
+                    lang = _resolve_language(item.get("dst_lang") or target_language)
+                    own_ref = vocals_dir / f"{index:04d}.wav"
+                    if own_ref.is_file() and sf.info(own_ref).duration * 1000 >= min_reference_ms:
+                        reference, used_own_ref = own_ref, True
+                    else:
+                        reference, used_own_ref = resolver.resolve(index)
+                    src_text = (item.get("src") or "").strip()
 
-        if progress_callback:
-            progress = round(index / total * 100)
-            progress_callback(progress, f"Prepared {index}/{total} TTS clips (Qwen3-TTS)")
+                    # 仅在 ICL 模式且使用本句参考音频并有原文时启用 ICL，防止参考音频与原文错配
+                    if use_icl and used_own_ref and src_text:
+                        wavs, sample_rate = model.generate_voice_clone(
+                            text=text,
+                            language=lang,
+                            ref_audio=str(reference),
+                            ref_text=src_text,
+                            x_vector_only_mode=False,
+                            non_streaming_mode=True,
+                        )
+                    elif not used_own_ref:
+                        if reference not in borrowed_prompts:
+                            borrowed_prompts[reference] = model.create_voice_clone_prompt(
+                                ref_audio=str(reference),
+                                x_vector_only_mode=True,
+                            )
+                        wavs, sample_rate = model.generate_voice_clone(
+                            text=text,
+                            language=lang,
+                            voice_clone_prompt=borrowed_prompts[reference],
+                            non_streaming_mode=True,
+                        )
+                    else:
+                        wavs, sample_rate = model.generate_voice_clone(
+                            text=text,
+                            language=lang,
+                            ref_audio=str(reference),
+                            x_vector_only_mode=True,
+                            non_streaming_mode=True,
+                        )
+                    wav = np.asarray(wavs[0], dtype=np.float32)
+                    sf.write(output_file, wav, sample_rate)
+
+            if progress_callback:
+                progress = round(index / total * 100)
+                progress_callback(progress, f"Prepared {index}/{total} TTS clips (Qwen3-TTS)")
 
     return output_dir

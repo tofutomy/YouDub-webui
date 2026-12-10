@@ -2,6 +2,8 @@ import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from backend.app.adapters.game_term_correction import (
     apply_game_term_corrections, correct_game_terms, reconcile_game_term_translations,
 )
@@ -118,6 +120,76 @@ def test_resolver_keeps_ambiguous_ids_and_provider_failure_unresolved():
         assert resolve_game_term_candidates([{}], settings) == {1: 0}
     with patch("backend.app.adapters.openai_translate._client", side_effect=ValueError):
         assert resolve_game_term_candidates([{}], settings) == {}
+
+
+@pytest.mark.parametrize("mode", ["sentence", "batch"])
+@pytest.mark.parametrize("accept", [True, False])
+def test_translation_review_reads_aligned_disagreement_and_records_the_decision(tmp_path, mode, accept):
+    text = "Martial Artist can't gain Power Charges during holoform anymore and its Fist of Stone mods are lower."
+    caption = text.replace("holoform", "Hall of Fame")
+    rows = _utterances(text)
+    glossary = select_glossary("poe2", {})
+    corrected, review = correct_game_terms(rows, glossary, cues=[Cue(0, 5000, caption)])
+    assert not corrected and rows[0]["text"] == text
+    assert len(review) == 1
+    assert review[0]["caption_difference"] == "Hall of Fame"
+    assert [item["term"] for item in review[0]["candidates"]] == ["Hollow Form"]
+    assert not correct_game_terms(_utterances(text), glossary)[1]
+
+    path = tmp_path / "metadata" / "asr_fixed.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps({"result": {"utterances": rows}, "game_term_review": review}), encoding="utf-8")
+    (path.parent / "preprocess.json").write_text('{"summary":"武圣的平衡改动"}', encoding="utf-8")
+    saved_asr = path.read_bytes()
+    source = get_source_for_task({"url": "https://www.youtube.com/watch?v=abcdefghijk",
+                                  "asr_language": "en", "target_language": "zh"})
+    settings = {"base_url": "http://localhost", "api_key": "test", "model": "test", "translate_mode": mode,
+                "translation_glossary": "poe2"}
+    calls = []
+
+    def answer(client, model, system, user):
+        if system.startswith("Check possible misheard"):
+            calls.append("review")
+            payload = json.loads(user)
+            assert payload["contexts"][0]["sentence"] == text
+            assert payload["cases"][0]["caption_difference"] == "Hall of Fame"
+            assert payload["cases"][0]["candidates"][0]["zh"] == "虚空魅影"
+            return {"choices": ([{"id": 0, "candidate": 0, "reason": "Martial Artist and Fist of Stone"}]
+                                if accept else [])}
+        calls.append("translate")
+        name = "Hollow Form" if accept else "holoform"
+        assert name in user
+        dst = f"武圣在 {name} 期间无法获得暴击球。"
+        return {"translations": [dst]} if mode == "batch" else {"dst": dst}
+
+    with patch("backend.app.adapters.openai_translate._client"), patch(
+        "backend.app.adapters.openai_translate._call_json", side_effect=answer,
+    ):
+        output = translate_asr(path, tmp_path, settings, source)
+        translate_asr(path, tmp_path, settings, source)
+    result = json.loads(output.read_text(encoding="utf-8"))
+    record = result["game_terms"]["translation_review"][0]
+    assert record["status"] == ("accepted" if accept else "unresolved")
+    assert record["caption_difference"] == "Hall of Fame"
+    assert ("虚空魅影" if accept else "holoform") in result["translation"][0]["dst"]
+    assert calls == ["review", "translate"]
+    assert path.read_bytes() == saved_asr
+
+
+def test_translation_review_reuses_decisions_and_retries_model_failure(tmp_path):
+    from backend.app.adapters.openai_translate import _translation_term_choices
+
+    checkpoint = tmp_path / "translation.zh.term-review.checkpoint.json"
+    cases = [{"id": 0, "candidates": [{"term": "Hollow Form"}]},
+             {"id": 1, "candidates": [{"term": "Frost Wall"}]}]
+    with patch("backend.app.adapters.openai_translate._review_game_term_candidates",
+               side_effect=[None, {0: (0, "Martial Artist"), 1: (5, "invalid choice")}]) as reviewer:
+        assert _translation_term_choices(cases, {}, checkpoint, None) == {}
+        assert not checkpoint.exists()
+        expected = {0: (0, "Martial Artist"), 1: None}
+        assert _translation_term_choices(cases, {}, checkpoint, None) == expected
+        assert _translation_term_choices(cases, {}, checkpoint, None) == expected
+    assert reviewer.call_count == 2
 
 
 def test_new_game_name_works_without_a_handwritten_speech_variant(tmp_path, monkeypatch):

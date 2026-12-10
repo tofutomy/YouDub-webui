@@ -1,7 +1,8 @@
 "use client"
 
 import Link from "next/link"
-import { ArrowLeft } from "lucide-react"
+import { usePathname } from "next/navigation"
+import { ArrowLeft, AudioLines } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { SettingsDialog } from "@/components/settings-dialog"
@@ -9,6 +10,7 @@ import { useI18n } from "@/lib/i18n"
 
 export function AppHeader({ backHref }: { backHref?: string }) {
   const { t } = useI18n()
+  const onVoicesPage = usePathname() === "/voices"
 
   return (
     <header className="flex flex-col gap-4 border-b border-[#00aeec]/25 pb-5 sm:flex-row sm:items-center sm:justify-between">
@@ -32,7 +34,14 @@ export function AppHeader({ backHref }: { backHref?: string }) {
           />
         </Link>
       </div>
-      <SettingsDialog />
+      <nav className="flex flex-wrap items-center gap-2">
+        <Button variant={onVoicesPage ? "secondary" : "outline"} nativeButton={false}
+          render={<Link href="/voices" aria-current={onVoicesPage ? "page" : undefined} />}>
+          <AudioLines className="size-4" />
+          {t.voices.title}
+        </Button>
+        <SettingsDialog />
+      </nav>
     </header>
   )
 }

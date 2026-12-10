@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 from bisect import bisect_right
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -205,10 +206,10 @@ def _can_borrow_neighbor_metadata(
     cur = items[cur_idx - 1]
     nb = items[nb_idx - 1]
 
-    # 说话人标签不同时直接拒绝跨人拼接
+    # 必须有明确一致的说话人标签才允许借用邻句。
     spk_cur = _speaker_label(cur)
     spk_nb = _speaker_label(nb)
-    if spk_cur is not None and spk_nb is not None and spk_cur != spk_nb:
+    if spk_cur is None or spk_cur != spk_nb or spk_cur.startswith("unknown-"):
         return False
 
     # 句间停顿过大时视为新段落/可能换人，不跨长静音拼句
@@ -235,7 +236,6 @@ class ReferenceWindowResolver:
         *,
         enabled: bool = True,
         min_reference_ms: int = 1200,
-        fallback: Path,
         min_voiced_ms: int | None = None,
         target_ref_ms: int | None = None,
         max_neighbor_gap_ms: int | None = None,
@@ -244,7 +244,16 @@ class ReferenceWindowResolver:
         self._vocals_dir = vocals_dir
         self._enabled = bool(enabled)
         self._min_reference_ms = min_reference_ms
-        self._fallback = fallback
+        self._has_explicit_one = False
+        if self._enabled and session and any(_speaker_label(item) == "1" for item in items):
+            # 翻译会给缺失的 speaker 填 1，只有 ASR 真的提供了标签时才信任这一组。
+            try:
+                asr = json.loads((session / "metadata" / "asr_fixed.json").read_text(encoding="utf-8"))
+                self._has_explicit_one = any(
+                    _speaker_label(row) == "1" for row in asr["result"]["utterances"]
+                )
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
         self._min_voiced_ms = (
             min_voiced_ms if min_voiced_ms is not None
             else _env_int("TTS_REF_MIN_VOICED_MS", DEFAULT_MIN_VOICED_MS)
@@ -336,14 +345,13 @@ class ReferenceWindowResolver:
         own_raw_ms = self._raw_duration_ms(own_path)
 
         if not self._enabled:
-            if own_path.is_file() and own_raw_ms >= self._min_reference_ms:
+            if own_raw_ms > 0:
                 return own_path, True
-            return self._fallback, False
+            raise ValueError(f"第 {index} 句的本句参考音频缺失或无效：{own_path}")
 
         cur_clip = self._load_clip(index)
         if cur_clip is None:
-            # 本句缺失时，优先借用紧邻同人有效句，而不是直接跳回全片第 1 句
-            return self._fallback_to_neighbor(index), False
+            return self._same_speaker_reference(index, own_path, own_raw_ms)
 
         cur_wav, sr, cur_voiced_ms, orig_ms = cur_clip
         trimmed_ms = round(len(cur_wav) * 1000 / sr)
@@ -361,7 +369,8 @@ class ReferenceWindowResolver:
         expanded = False
         join_gap = np.zeros(int(sr * DEFAULT_JOIN_GAP_MS / 1000), dtype=np.float32)
 
-        for nb_idx in (index - 1, index + 1):
+        neighbors = (index - 1, index + 1) if self._confirmed_speaker(index) else ()
+        for nb_idx in neighbors:
             if total_ms >= self._target_ref_ms:
                 break
             if not (1 <= nb_idx <= len(self._items)):
@@ -402,18 +411,24 @@ class ReferenceWindowResolver:
                 return self._write_temp(f"trim_{index:04d}.wav", cur_wav, sr), True
             return own_path, True
 
-        return self._fallback_to_neighbor(index), False
+        return self._same_speaker_reference(index, own_path, own_raw_ms)
 
-    def _fallback_to_neighbor(self, index: int) -> Path:
-        """当前句缺失或过短且无法与本句拼接时，优先退回紧邻同人句，最后才退回全局兜底参考。"""
-        for nb_idx in (index - 1, index + 1):
-            if not (1 <= nb_idx <= len(self._items)):
-                continue
-            if not _can_borrow_neighbor_metadata(
-                self._items, index, nb_idx, self._turn_starts, self._max_neighbor_gap_ms,
-            ):
-                continue
-            nb_path = self._vocals_dir / f"{nb_idx:04d}.wav"
-            if nb_path.is_file() and self._raw_duration_ms(nb_path) >= self._min_reference_ms:
-                return nb_path
-        return self._fallback
+    def _confirmed_speaker(self, index: int) -> str | None:
+        speaker = _speaker_label(self._items[index - 1])
+        if not speaker or speaker.startswith("unknown-") or (speaker == "1" and not self._has_explicit_one):
+            return None
+        return speaker
+
+    def _same_speaker_reference(self, index: int, own_path: Path, own_raw_ms: int) -> tuple[Path, bool]:
+        """只从明确属于同一人的其他句寻找短句参考，找不到就保留本句。"""
+        speaker = self._confirmed_speaker(index)
+        if speaker:
+            matches = [i for i, item in enumerate(self._items, 1)
+                       if i != index and _speaker_label(item) == speaker]
+            for candidate in sorted(matches, key=lambda i: abs(i - index)):
+                path = self._vocals_dir / f"{candidate:04d}.wav"
+                if self._raw_duration_ms(path) >= self._min_reference_ms:
+                    return path, False
+        if own_raw_ms > 0:
+            return own_path, True
+        raise ValueError(f"第 {index} 句缺少有效的本句或同人参考音频：{own_path}")

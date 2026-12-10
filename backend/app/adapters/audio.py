@@ -51,6 +51,7 @@ def split_audio_by_translation(
     session: Path,
     *,
     enhance_dubbing_audio: bool | str | int | None = DEFAULT_DUBBING_ENHANCE_MODE,
+    speaker_timeline=None,
 ) -> Path:
     """按译文时间戳切分参考人声片段；按需先做克隆前去炸麦与柔化预处理（不改动原人声轨）。"""
     from .dubbing_translation import dubbing_segment_dir
@@ -62,17 +63,17 @@ def split_audio_by_translation(
     enhance_mode = normalize_dubbing_enhance_mode(enhance_dubbing_audio)
     state_file = output_dir / ".split_audio_state.json"
     desired_state = {"enhance_dubbing_audio": enhance_mode}
+    if speaker_timeline is not None:
+        desired_state["speaker_turns"] = [[turn.start, turn.end, turn.speaker] for turn in speaker_timeline.turns]
 
     cached_state = None
     if state_file.is_file():
         try:
             raw_state = json.loads(state_file.read_text(encoding="utf-8"))
             if isinstance(raw_state, dict) and "enhance_dubbing_audio" in raw_state:
-                cached_state = {
-                    "enhance_dubbing_audio": normalize_dubbing_enhance_mode(
-                        raw_state["enhance_dubbing_audio"]
-                    )
-                }
+                cached_state = {**raw_state, "enhance_dubbing_audio": normalize_dubbing_enhance_mode(
+                    raw_state["enhance_dubbing_audio"]
+                )}
         except ValueError:
             cached_state = None
 
@@ -114,6 +115,10 @@ def split_audio_by_translation(
             continue
         start = max(0, int(item["start_time"]) - 80)
         end = min(len(audio), int(item["end_time"]) + 160)
+        if speaker_timeline is not None and (speaker := item.get("speaker")):
+            bounds = speaker_timeline.reference_bounds(speaker, start, end)
+            if bounds is not None:
+                start, end = bounds
         audio[start:end].export(output_file, format="wav")
 
     state_file.write_text(json.dumps(desired_state, ensure_ascii=False), encoding="utf-8")

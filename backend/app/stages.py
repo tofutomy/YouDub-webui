@@ -24,7 +24,7 @@ STAGES: tuple[StageSpec, ...] = (
     StageSpec(
         "separate",
         "Demucs",
-        outputs=("media/audio_vocals.wav", "media/audio_bgm.wav"),
+        outputs=("media/audio_vocals.wav", "media/audio_bgm.wav", "metadata/speaker_diarization.json"),
     ),
     StageSpec(
         "asr",
@@ -57,8 +57,8 @@ STAGES: tuple[StageSpec, ...] = (
     ),
     StageSpec(
         "tts",
-        "VoxCPM",
-        outputs=("segments/tts/*.wav", "segments/tts/*/*.wav"),
+        "Speech synthesis",
+        outputs=("segments/tts/*.wav", "segments/tts/*/*.wav", "metadata/tts.indextts25.json"),
     ),
     StageSpec(
         "merge_audio",

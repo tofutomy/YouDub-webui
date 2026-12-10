@@ -11,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from ..glossary import Glossary, _normalize, _phrase_pattern, select_glossary
-from .youtube_assets import _save, read_session_cues
+from .youtube_assets import _CAPTION_SOUND, _MEANING_WORDS, _alignment_tokens, _caption_slots, _save, read_session_cues
 
 _WORD = re.compile(r"[a-z0-9]+(?:['’][a-z]+)?", re.I)
 _NAME_GAP = re.compile(r"[ \t:\-]*")
@@ -287,8 +287,10 @@ def _candidate_context(utterances, index):
     ]
 
 
-def _similar_candidates(text, protected, name_index, local_names):
+def _similar_candidates(text, protected, name_index, local_names, *, caption_spans=None):
     for _, _, left, right, words in _phrase_spans(text):
+        if caption_spans is not None and (left, right) not in caption_spans:
+            continue
         if any(left < end and start < right for start, end in protected):
             continue
         spelling = _similar_spelling(words)
@@ -300,12 +302,18 @@ def _similar_candidates(text, protected, name_index, local_names):
             forms |= name_index.get(("tail", words[-1]), set())
         scores = {}
         for name, part, canonical, kind in forms:
+            if caption_spans is not None and kind not in {"full", "variant"}:
+                continue
             if abs(len(words) - len(part)) > 1 or abs(len(spelling) - len(canonical)) > 4:
                 continue
             nearby = name in local_names
             if kind == "reference" and not nearby:
                 continue
-            if (words == part and kind != "variant") or (kind in {"full", "variant"} and len(words) == 1 and len(part) > 1):
+            if words == part and kind != "variant":
+                continue
+            joined_name = kind in {"full", "variant"} and len(words) == 1 and len(part) > 1
+            # 单词误听成多词全名，只有字幕能定位到明确分歧时才加入待核对候选。
+            if joined_name and (caption_spans is None or not _near_name(words, part)):
                 continue
             if kind == "owner" and words == (part[0][:-2],):
                 continue
@@ -322,6 +330,22 @@ def _similar_candidates(text, protected, name_index, local_names):
             scores[name] = max(scores.get(name, 0), score)
         if scores:
             yield (left, right), scores
+
+
+def _caption_disagreements(text, caption, glossary, spellings):
+    caption = _CAPTION_SOUND.sub(" ", caption)
+    draft = _alignment_tokens(text, glossary, spellings)
+    reference = _alignment_tokens(caption, glossary, spellings)
+    heard, written = [token.key for token in draft], [token.key for token in reference]
+    alignment = SequenceMatcher(None, heard, written, autojunk=False).get_opcodes()
+    matches = [(draft[a].start, draft[b - 1].end) for tag, a, b, _, _ in alignment if tag == "equal" and b - a >= 2]
+    disagreements = {}
+    for a, b, c, d, _, _ in _caption_slots(heard, written, alignment, 0, len(draft)):
+        if (any(token.term or not token.key.isalpha() for token in draft[a:b])
+                or _MEANING_WORDS.intersection(heard[a:b] + written[c:d])):
+            continue
+        disagreements[draft[a].start, draft[b - 1].end] = caption[reference[c].start:reference[d - 1].end]
+    return disagreements, matches
 
 
 def correct_game_terms(utterances: list[dict], glossary: Glossary, *, cues=(), source_text: str = "",
@@ -342,12 +366,12 @@ def correct_game_terms(utterances: list[dict], glossary: Glossary, *, cues=(), s
     ]
     name_index = _similar_name_index(tuple(dict.fromkeys(
         pair[0] for pair in [*glossary.canonical_names.values(), *glossary.custom.values()]
-    ))) if resolve else {}
+    ))) if resolve or cues else {}
     for index, (row, caption, matches) in enumerate(zip(utterances, captions, matches_by_row)):
         start, end = row["start_time"], row["end_time"]
         text = texts[index]
         context = " ".join(texts[max(0, index - 1):index + 2])
-        similarities = {}
+        similarities, deferred, differences = {}, {}, {}
         window = context
         if name_index:
             neighbors = _candidate_context(utterances, index)
@@ -361,9 +385,17 @@ def correct_game_terms(utterances: list[dict], glossary: Glossary, *, cues=(), s
                     local_names.update(name for entries in matches_by_row[neighbor].values() for name in entries)
             protected = [(left, right) for _, _, left, right, _ in _term_spans(text, glossary, spellings)]
             protected.extend(span for span, entries in matches.items() if any(item[0] for item in entries.values()))
-            similarities = dict(_similar_candidates(text, protected, name_index, local_names))
+            if caption:
+                differences, agreed = _caption_disagreements(text, caption, glossary, spellings)
+                if differences:
+                    deferred = dict(_similar_candidates(text, protected, name_index, local_names, caption_spans=differences))
+                    if deferred:
+                        protected.extend(agreed)
+                        protected.extend(deferred)
+            if resolve:
+                similarities = dict(_similar_candidates(text, protected, name_index, local_names))
             window = " ".join(texts[neighbor] for neighbor in neighbors)
-        for left, right in dict.fromkeys([*matches, *similarities]):
+        for left, right in dict.fromkeys([*matches, *deferred, *similarities]):
             entries = matches.get((left, right), {})
             record = {"utterance": index, "start_time": start, "end_time": end, "from": text[left:right]}
             candidates = [{"term": name, "evidence": entry[2]} for name, entry in entries.items()]
@@ -376,6 +408,16 @@ def correct_game_terms(utterances: list[dict], glossary: Glossary, *, cues=(), s
                 pending.append((left, right, record, case))
                 if len(requested) < _MAX_MODEL_CASES:
                     requested.append({**case, "context": context[:1100], "caption": caption[:600]})
+                continue
+            if scores := deferred.get((left, right)):
+                options = sorted(scores, key=lambda name: (-scores[name], name))[:_MAX_SIMILAR_CANDIDATES]
+                case = {"id": len(pending), **record, "review_at": "translation", "start_char": left,
+                        "end_char": right, "context": window[:1100], "caption": caption[:600],
+                        "caption_difference": differences[left, right], "candidates": [
+                            {"term": name, "zh": glossary.term(name)[1], "evidence": "原字幕对齐分歧与词表近音"}
+                            for name in options
+                        ]}
+                pending.append((left, right, record, case))
                 continue
             scores = similarities.get((left, right), {})
             ranked = {candidate["term"]: (1.02, candidate) for candidate in candidates}
@@ -436,6 +478,13 @@ def correct_game_terms(utterances: list[dict], glossary: Glossary, *, cues=(), s
     review = [case for left, right, _, case in pending if case["id"] in review_ids and not any(
         left < end and start < right for start, end, _ in edits.get(case["utterance"], ())
     )]
+    for case in review:
+        if case.get("review_at") == "translation":
+            # 同句中更早的自动修正可能改变后续候选的字符位置。
+            offset = sum(len(edit["to"]) - (end - start) for start, end, edit in edits.get(case["utterance"], ())
+                         if end <= case["start_char"])
+            case["start_char"] += offset
+            case["end_char"] += offset
     return corrections, review
 
 
@@ -463,7 +512,7 @@ def apply_game_term_corrections(path: Path, session: Path, glossary_id: str | No
         rows, glossary, cues=cues, source_text=meta.get("description") or "", title=meta.get("title") or "",
         resolve=resolve,
     )
-    if corrections or review or "game_term_corrections" in data:
+    if corrections or review or "game_term_corrections" in data or "game_term_review" in data:
         # 分句缓存已经包含已校正名称时，新一轮匹配无法重建旧拼法记录。
         recorded = data.get("game_term_corrections", [])
         names = confirmed_terms({"game_term_corrections": recorded}, [row["text"] for row in rows], glossary)
@@ -479,6 +528,59 @@ def apply_game_term_corrections(path: Path, session: Path, glossary_id: str | No
     return len(corrections), len(review)
 
 
+def translation_term_review_cases(data: dict, glossary: Glossary) -> list[dict]:
+    utterances = data["result"]["utterances"]
+    cases = []
+    occupied = defaultdict(list)
+    for record in data.get("game_term_review", ()):
+        if record.get("review_at") != "translation":
+            continue
+        index, left, right = (record.get(key) for key in ("utterance", "start_char", "end_char"))
+        if not all(type(value) is int for value in (index, left, right)) or not 0 <= index < len(utterances):
+            continue
+        row = utterances[index]
+        text = row["text"]
+        if (not 0 <= left < right <= len(text) or text[left:right] != record.get("from")
+                or row["start_time"] != record.get("start_time") or row["end_time"] != record.get("end_time")
+                or any(left < previous_end and previous_start < right for previous_start, previous_end in occupied[index])):
+            continue
+        candidates = []
+        for entry in record.get("candidates", ()):
+            pair = glossary.term(entry.get("term", ""))
+            if pair and not any(candidate["term"] == pair[0] for candidate in candidates):
+                candidates.append({**entry, "term": pair[0], "zh": pair[1]})
+        if candidates:
+            cases.append({**record, "id": len(cases), "sentence": text, "candidates": candidates[:_MAX_SIMILAR_CANDIDATES]})
+            occupied[index].append((left, right))
+    return cases
+
+
+def apply_translation_term_review(utterances, cases, choices):
+    """将通过复核的术语应用到本次翻译输入，保留原转录和判断记录。"""
+    report, corrections, edits = [], [], defaultdict(list)
+    for case in cases:
+        case_id = case["id"]
+        entry = {key: case[key] for key in ("id", "utterance", "start_time", "end_time", "from",
+                                           "caption_difference", "candidates")}
+        choice = choices.get(case_id)
+        if choice is None:
+            report.append({**entry, "status": "unresolved" if case_id in choices else "unavailable"})
+            continue
+        number, reason = choice
+        candidate = case["candidates"][number]
+        term = candidate["term"]
+        report.append({**entry, "status": "accepted", "term": term, "zh": candidate["zh"], "reason": reason})
+        index = case["utterance"]
+        edits[index].append((case["start_char"], case["end_char"], term))
+        corrections.append({"utterance": index, "from": case["from"], "to": term, "term": term})
+    for index, replacements in edits.items():
+        text = utterances[index]["text"]
+        for left, right, term in sorted(replacements, reverse=True):
+            text = text[:left] + term + text[right:]
+        utterances[index]["text"] = text
+    return report, corrections
+
+
 def confirmed_terms(data: dict, texts: list[str], glossary: Glossary) -> dict[int, list[tuple[str, str]]]:
     result = defaultdict(list)
     for field in ("source_caption_corrections", "game_term_corrections"):
@@ -486,7 +588,12 @@ def confirmed_terms(data: dict, texts: list[str], glossary: Glossary) -> dict[in
             index = record.get("utterance")
             pair = glossary.term(record.get("term", ""))
             if pair and type(index) is int and 0 <= index < len(texts):
-                if _phrase_pattern(_normalize(pair[0]), False).search(_normalize(texts[index])) and pair not in result[index]:
+                name = _normalize(pair[0])
+                applied = _normalize(record.get("to") or "")
+                if field == "source_caption_corrections" and record.get("caption_term") and applied == name + "s":
+                    # 字幕核实的复数保留在英文原句中，翻译仍使用词表的规范词条。
+                    name = applied
+                if _phrase_pattern(name, False).search(_normalize(texts[index])) and pair not in result[index]:
                     result[index].append(pair)
     return dict(result)
 
@@ -505,7 +612,9 @@ def confirmed_spellings(data: dict, confirmed: dict[int, list[tuple[str, str]]],
             if not pair:
                 continue
             heard = _words(record.get("observed_term") or record.get("from", ""))
-            if len(heard) >= 2 or (heard and len(heard[0]) >= 6):
+            # 通过原字幕和并列语境确认过的短误听，只在原句的译文中用于校对。
+            aligned = field == "source_caption_corrections" and record.get("caption_term")
+            if heard and (aligned or len(heard) >= 2 or len(heard[0]) >= 6):
                 result[index][pair].add(heard)
                 if len(heard) >= 3 and heard[0] in _LEADING_WORDS:
                     result[index][pair].add(heard[1:])

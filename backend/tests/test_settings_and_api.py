@@ -1102,3 +1102,70 @@ def test_create_localdir_task_rejects_unsupported_direction(monkeypatch, tmp_pat
     )
 
     assert response.status_code == 422
+
+
+def test_indextts_voice_priorities_persist_and_preview_is_cached(monkeypatch, tmp_path):
+    import json
+    from pathlib import Path
+
+    import soundfile as sf
+
+    from backend.app.adapters import indextts
+
+    configure_tmp_runtime(monkeypatch, tmp_path)
+    runtime = tmp_path / "index-runtime"
+    runtime.mkdir()
+    monkeypatch.setenv("INDEXTTS_RUNTIME_DIR", str(runtime))
+    monkeypatch.delenv("INDEXTTS_SPEAKER_WAV", raising=False)
+    male_one, male_two, female = "speaker-male.wav", "speaker-male-2.wav", "speaker-female.wav"
+    for filename in ("speaker.wav", male_one, male_two, female):
+        sf.write(runtime / filename, [0.1] * 8000, 16000)
+    weights = runtime / "checkpoints"
+    weights.mkdir()
+    (weights / "config.yaml").touch()
+    (weights / "gpt.pth").touch()
+    for relative in ("Scripts/python.exe", "bin/python"):
+        executable = runtime / "engine" / ".venv" / relative
+        executable.parent.mkdir(parents=True)
+        executable.touch()
+    requests = []
+
+    def simulate_preview(python, engine, manifest, runtime, total, progress_callback, check_cancelled):
+        request = json.loads(manifest.read_text(encoding="utf-8"))
+        requests.append(request)
+        for job in request["jobs"]:
+            sf.write(Path(job["output"]), [0.2] * 8000, 16000)
+
+    monkeypatch.setattr(indextts, "_run_inference", simulate_preview)
+    client = TestClient(main.app)
+    url = "/api/settings/indextts/voices"
+    assert [v["id"] for v in client.get(url).json()["voices"]] == ["default", male_one, male_two, female]
+    payload = {"fixed_voice": female, "male": [male_two, male_one], "female": [female]}
+    assert client.put(url, json=payload).status_code == 200
+    current = client.get(url).json()
+    assert current["fixed_voice"] == female
+    assert [v["id"] for v in current["voices"]] == ["default", male_two, male_one, female]
+    assert client.put(url, json={**payload, "male": [female]}).status_code == 400
+    assert client.get(url).json() == current
+
+    session = tmp_path / "session"
+    metadata = session / "metadata"
+    metadata.mkdir(parents=True)
+    (metadata / "speaker_diarization.json").write_text(
+        json.dumps({"version": 1, "turns": [], "voices": {"spk-01": "male", "spk-02": "female", "spk-03": "male"}}),
+        encoding="utf-8",
+    )
+    ids = [{"speaker": f"spk-{i:02d}"} for i in (1, 2, 3)]
+    catalog = indextts._voice_catalog(runtime)
+    selected = indextts._speaker_profiles(ids, session / "vocals", session, catalog, indextts._preferences(catalog))
+    assert [selected[row["speaker"]].name for row in ids] == [male_two, female, male_one]
+
+    preview = f"{url}/{male_two}/preview"
+    assert client.get(preview).status_code == 404
+    assert client.post(preview).status_code == 200
+    assert client.post(preview).status_code == 200
+    sample = client.get(preview)
+    assert sample.headers["content-type"] == "audio/wav"
+    assert sample.content.startswith(b"RIFF")
+    assert len(requests) == 1
+    assert Path(requests[0]["jobs"][0]["speaker"]).name == male_two

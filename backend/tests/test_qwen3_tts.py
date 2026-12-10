@@ -63,8 +63,8 @@ def test_generate_tts_qwen3_xvec_and_fallback_prompt_cache(monkeypatch, tmp_path
         json.dumps(
             {
                 "translation": [
-                    {"src": "Hello world", "dst": "你好世界", "dst_lang": "zh"},
-                    {"src": "Yeah", "dst": "是的", "dst_lang": "zh"},
+                    {"src": "Hello world", "dst": "你好世界", "dst_lang": "zh", "speaker": "A"},
+                    {"src": "Yeah", "dst": "是的", "dst_lang": "zh", "speaker": "A"},
                     {"src": "", "dst": "   ", "dst_lang": "zh"},
                 ]
             },
@@ -125,8 +125,8 @@ def test_generate_tts_qwen3_icl_falls_back_when_ref_or_src_missing(monkeypatch, 
         json.dumps(
             {
                 "translation": [
-                    {"src": "First line", "dst": "第一句"},
-                    {"src": "Short line", "dst": "短句"},
+                    {"src": "First line", "dst": "第一句", "speaker": "A"},
+                    {"src": "Short line", "dst": "短句", "speaker": "A"},
                     {"src": "", "dst": "缺原文句"},
                 ]
             },
@@ -184,9 +184,10 @@ def test_pipeline_tts_routes_qwen3_and_releases_model(monkeypatch, tmp_path):
     invoked: dict = {}
     released = {"called": False}
 
-    def fake_generate(trans, voc, sess, *, tts_mode=None, target_language=None, progress_callback=None):
+    def fake_generate(trans, voc, sess, *, tts_mode=None, target_language=None, text_normalize=False, short_ref_window=True, progress_callback=None):
         invoked["tts_mode"] = tts_mode
         invoked["target_language"] = target_language
+        invoked["text_normalize"] = text_normalize
         return tts_dir
 
     def fake_release():
@@ -202,6 +203,6 @@ def test_pipeline_tts_routes_qwen3_and_releases_model(monkeypatch, tmp_path):
     monkeypatch.setattr(runner, "stage_message", lambda stage, msg: None)
 
     runner._tts({"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "asr_language": "en", "target_language": "zh", "tts_mode": "qwen3_xvec"})
-    assert invoked == {"tts_mode": "qwen3_xvec", "target_language": "zh"}
+    assert invoked == {"tts_mode": "qwen3_xvec", "target_language": "zh", "text_normalize": False}
     assert released["called"] is True
 

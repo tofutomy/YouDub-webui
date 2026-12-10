@@ -383,6 +383,13 @@ class PipelineRunner:
             self.artifacts.asr_file = recognize_speech(
                 vocals_file, session, language=source.asr_language, model_id=asr_model
             )
+        elif asr_model.startswith("cohere:"):
+            from .adapters.cohere_asr import recognize_speech
+
+            self.stage_message("asr", "Using Cohere Transcribe 2.0 (audio.cpp)")
+            self.artifacts.asr_file = recognize_speech(
+                vocals_file, session, language=source.asr_language, model_id=asr_model
+            )
         elif asr_model.startswith("mossaudio:"):
             from .adapters.moss_audio_asr import recognize_speech, release_model
 

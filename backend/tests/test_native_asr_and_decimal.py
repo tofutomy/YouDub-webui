@@ -1,10 +1,12 @@
 """ASR 数字边界与新适配器时间戳的回归检查。"""
 
 import json
+from pathlib import Path
 
 import pytest
 
-from backend.app.adapters import ark_asr, funasr_asr, granite_asr, moss_audio_asr, parakeet_asr, qwen3_asr
+from backend.app.adapters import ark_asr, cohere_asr, funasr_asr, granite_asr, moss_audio_asr, parakeet_asr, qwen3_asr
+from backend.app.adapters._native_asr_audio import timed_sentences
 from backend.app.adapters.asr_sentence_fixer import fix_asr_sentences
 from backend.app.task_config_schema import ASR_MODEL_OPTIONS
 
@@ -77,7 +79,106 @@ def test_granite_cli_batch_keeps_chunk_ids_and_silence():
 
 def test_native_models_appear_in_dynamic_asr_options():
     ids = {option["value"] for option in ASR_MODEL_OPTIONS}
-    assert ids.issuperset({parakeet_asr.MODEL_ID, *granite_asr.MODELS})
+    assert ids.issuperset({parakeet_asr.MODEL_ID, *granite_asr.MODELS, *cohere_asr.MODELS})
+
+
+def test_cohere_sample_words_and_cjk_join():
+    # 验证 16kHz 采样点转毫秒，以及中文/日文分词拼接不插入多余空格。
+    words = cohere_asr._sample_words(
+        [
+            {"word": "2.5k", "start_sample": 16000, "end_sample": 24000},
+            {"word": "gold.", "start_sample": 24000, "end_sample": 32000},
+        ],
+        3000,
+    )
+    assert words == [
+        {"text": "2.5k", "start_time": 1000, "end_time": 1500},
+        {"text": "gold.", "start_time": 1500, "end_time": 2000},
+    ]
+    zh_words = [
+        {"text": "暗黑", "start_time": 0, "end_time": 400},
+        {"text": "4", "start_time": 400, "end_time": 600},
+        {"text": "新赛季。", "start_time": 600, "end_time": 1200},
+    ]
+    zh_utts = timed_sentences(zh_words, "暗黑4新赛季。", language="zh")
+    assert [u["text"] for u in zh_utts] == ["暗黑4新赛季。"]
+
+
+def test_cohere_runtime_prefers_cuda_then_vulkan_then_cpu(monkeypatch, tmp_path):
+    monkeypatch.setattr(cohere_asr, "MODEL_ROOT", tmp_path)
+    monkeypatch.delenv("COHERE_ASR_BINARY", raising=False)
+    monkeypatch.delenv("COHERE_ASR_BACKEND", raising=False)
+    monkeypatch.setenv("DEVICE", "cuda")
+
+    exe = "audiocpp_cli.exe" if cohere_asr.os.name == "nt" else "audiocpp_cli"
+    for folder in ("audiocpp", "audiocpp-vulkan", "audiocpp-cuda"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / exe).write_text("", encoding="utf-8")
+
+    binary, backend = cohere_asr._runtime()
+    assert backend == "cuda"
+    assert "audiocpp-cuda" in binary
+
+    monkeypatch.setenv("COHERE_ASR_BACKEND", "vulkan")
+    binary, backend = cohere_asr._runtime()
+    assert backend == "vulkan"
+    assert "audiocpp-vulkan" in binary
+
+    monkeypatch.delenv("COHERE_ASR_BACKEND", raising=False)
+    monkeypatch.setenv("DEVICE", "cpu")
+    binary, backend = cohere_asr._runtime()
+    assert backend == "cpu"
+    assert backend == "cpu" and "audiocpp-cuda" not in binary and "audiocpp-vulkan" not in binary
+
+
+def test_cohere_recognize_speech_writes_asr_and_raw(monkeypatch, tmp_path):
+    import numpy as np
+
+    # 准备假运行时与假权重文件，隔离真实子进程调用。
+    model_dir = tmp_path / "models"
+    weights = model_dir / "Cohere-Transcribe-2-GGUF" / "cohere-transcribe-2.0-q8_0.gguf"
+    weights.parent.mkdir(parents=True)
+    weights.write_bytes(b"gguf")
+
+    monkeypatch.setenv("COHERE_ASR_BINARY", str(tmp_path / "audiocpp_cli.exe"))
+    monkeypatch.setenv("COHERE_ASR_BACKEND", "cuda")
+    monkeypatch.setenv("COHERE_ASR_MODEL_DIR", str(model_dir))
+    monkeypatch.setenv("COHERE_ASR_TRANSCRIPT_MODE", "clean")
+    monkeypatch.setattr(cohere_asr, "load_pcm", lambda _path: np.zeros(32000, dtype="<i2"))
+
+    captured_args: list[str] = []
+
+    def fake_invoke(args: list[str], duration_ms: int) -> str:
+        captured_args.extend(args)
+        words_out = Path(args[args.index("--words-out") + 1])
+        words_out.write_text(
+            json.dumps([
+                {"word": "2.5k", "start_sample": 1600, "end_sample": 12800},
+                {"word": "gold.", "start_sample": 12800, "end_sample": 24000},
+            ]),
+            encoding="utf-8",
+        )
+        return "family=cohere_asr2\ntext_output=2.5k gold.\n"
+
+    monkeypatch.setattr(cohere_asr, "_invoke", fake_invoke)
+
+    session = tmp_path / "session"
+    output = cohere_asr.recognize_speech(
+        tmp_path / "vocals.wav", session, language="en", model_id="cohere:transcribe-2.0",
+    )
+    assert output == session / "metadata" / "asr.json"
+    assert "--family" in captured_args and "cohere_asr2" in captured_args
+    assert "transcript_mode=clean" in captured_args
+
+    payload = json.loads(output.read_text(encoding="utf-8"))
+    assert payload["audio_info"]["duration"] == 2000
+    assert [u["text"] for u in payload["result"]["utterances"]] == ["2.5k gold."]
+    assert payload["result"]["utterances"][0]["words"][0] == {"text": "2.5k", "start_time": 100, "end_time": 800}
+
+    raw = json.loads((session / "metadata" / "asr.raw.cohere.json").read_text(encoding="utf-8"))
+    assert raw["model"] == "cohere:transcribe-2.0"
+    assert raw["timestamps"] == "native"
+    assert raw["transcript_mode"] == "clean"
 
 
 def test_qwen_protection_rules_skip_decimal_inside_a_timed_word():

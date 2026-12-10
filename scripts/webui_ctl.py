@@ -452,6 +452,53 @@ def _find_service_root_pid(
     return matched[-1] if matched else None
 
 
+def _cmdline_port(cmdline: list[str]) -> int | None:
+    """从进程命令行中解析 --port / -p 参数（未指定时返回 None）。"""
+    for idx, token in enumerate(cmdline):
+        if token in {"--port", "-p"} and idx + 1 < len(cmdline):
+            try:
+                return int(cmdline[idx + 1])
+            except ValueError:
+                return None
+        if token.startswith("--port="):
+            try:
+                return int(token.split("=", 1)[1])
+            except ValueError:
+                return None
+    return None
+
+
+def _find_matching_service_root_pids(
+    service: str,
+    repo_root: Path,
+    *,
+    port: int,
+) -> list[int]:
+    """当系统返回监听 PID=0（无法按端口反查）时，通过进程命令行兜底定位当前仓库服务根进程。"""
+    if psutil is None:
+        return []
+    name_prefixes = ("python",) if service == "backend" else ("node", "npm")
+    roots: list[int] = []
+    for proc in psutil.process_iter(["pid", "name"]):
+        try:
+            pid = int(proc.info["pid"])
+            name = (proc.info.get("name") or "").lower()
+            if pid <= 4 or pid == os.getpid() or not name.startswith(name_prefixes):
+                continue
+            cmdline = proc.cmdline()
+        except (psutil.Error, OSError, ValueError, TypeError):
+            continue
+        cmd_port = _cmdline_port(cmdline)
+        if cmd_port is not None and cmd_port != port:
+            continue
+        if not _process_matches_service(pid, service, repo_root):
+            continue
+        root_pid = _find_service_root_pid(pid, service, repo_root) or pid
+        if root_pid not in roots:
+            roots.append(root_pid)
+    return roots
+
+
 def _listening_pids_on_port(port: int) -> list[int]:
     """查询当前正在监听指定 TCP 端口的所有进程 PID。"""
     pids: list[int] = []
@@ -818,6 +865,12 @@ def _stop_one_service(
             else:
                 external_pids.append(lpid)
         for tpid in targets:
+            if _terminate_process_tree(tpid):
+                stopped_any = True
+    elif _is_port_open("127.0.0.1", effective_port, timeout=0.3):
+        # Windows 下部分外部拉起（如 LootGameVideo）的监听套接字可能返回 PID=0，
+        # 此时回退按进程命令行与仓库归属扫描，避免误判为“未运行”。
+        for tpid in _find_matching_service_root_pids(service, repo_root, port=effective_port):
             if _terminate_process_tree(tpid):
                 stopped_any = True
 

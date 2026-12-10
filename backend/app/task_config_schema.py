@@ -60,6 +60,8 @@ ASR_MODEL_OPTIONS: list[dict[str, Any]] = [
     {"value": "parakeet:tdt-0.6b-v3-int8", "label": {"zh": "Parakeet TDT 0.6B v3 INT8", "en": "Parakeet TDT 0.6B v3 INT8"}},
     {"value": "granite:5.0-470m-turboctc", "label": {"zh": "Granite Speech 5.0 470M TurboCTC", "en": "Granite Speech 5.0 470M TurboCTC"}},
     {"value": "granite:5.0-2b", "label": {"zh": "Granite Speech 5.0 2B", "en": "Granite Speech 5.0 2B"}},
+    {"value": "cohere:transcribe-2.0", "label": {"zh": "Cohere Transcribe 2.0 (2B)", "en": "Cohere Transcribe 2.0 (2B)"}},
+    {"value": "cohere:transcribe-2.0-nano", "label": {"zh": "Cohere Transcribe 2.0 Nano (450M)", "en": "Cohere Transcribe 2.0 Nano (450M)"}},
 ]
 
 

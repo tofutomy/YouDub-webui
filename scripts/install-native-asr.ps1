@@ -1,7 +1,8 @@
 ﻿param(
-    [ValidateSet('All', 'Parakeet', 'Granite470M', 'Granite2B')]
+    [ValidateSet('All', 'Parakeet', 'Granite470M', 'Granite2B', 'Cohere2', 'Cohere2Nano')]
     [string]$Model = 'All',
-    [switch]$Vulkan
+    [switch]$Vulkan,
+    [switch]$Cuda
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,26 +19,42 @@ function Install-Weights([string]$RepoId, [string]$Folder, [string[]]$Files) {
     if ($LASTEXITCODE -ne 0) { throw "模型下载失败 $RepoId。" }
 }
 
-function Install-AudioCpp([bool]$UseVulkan) {
-    $backend = if ($UseVulkan) { 'vulkan' } else { 'cpu' }
-    $folder = if ($UseVulkan) { 'audiocpp-vulkan' } else { 'audiocpp' }
-    $target = Join-Path $models $folder
-    if (Test-Path -LiteralPath (Join-Path $target 'audiocpp_cli.exe')) { return }
-    New-Item -ItemType Directory -Force -Path $target | Out-Null
-    $version = 'v0.9.6'
-    $release = Invoke-RestMethod "https://api.github.com/repos/0xShug0/audio.cpp/releases/tags/$version"
-    $name = "audio-$version-bin-windows-x64-$backend-portable.zip"
-    $asset = $release.assets | Where-Object name -EQ $name
+function Download-ReleaseZip($Release, [string]$AssetName, [string]$TargetDir) {
+    $asset = $Release.assets | Where-Object name -EQ $AssetName
     if (-not $asset -or $asset.digest -notmatch '^sha256:[a-f0-9]{64}$') {
-        throw '未找到带有 SHA-256 的 audio.cpp Windows 安装包。'
+        throw "未找到带有 SHA-256 的安装包 $AssetName。"
     }
-    $archive = Join-Path $target $name
+    $archive = Join-Path $TargetDir $AssetName
     curl.exe -fLsS --retry 2 -o $archive $asset.browser_download_url
-    if ($LASTEXITCODE -ne 0) { throw "运行时下载失败 $name。" }
+    if ($LASTEXITCODE -ne 0) { throw "运行时下载失败 $AssetName。" }
     if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $asset.digest.Substring(7)) {
-        throw "运行时 SHA-256 校验失败 $name。"
+        throw "运行时 SHA-256 校验失败 $AssetName。"
     }
-    Expand-Archive -LiteralPath $archive -DestinationPath $target -Force
+    Expand-Archive -LiteralPath $archive -DestinationPath $TargetDir -Force
+}
+
+function Install-AudioCpp([ValidateSet('cpu', 'vulkan', 'cuda')][string]$Backend) {
+    $version = 'v0.9.8'
+    $folder = switch ($Backend) {
+        'cpu' { 'audiocpp' }
+        'vulkan' { 'audiocpp-vulkan' }
+        'cuda' { 'audiocpp-cuda' }
+    }
+    $assets = switch ($Backend) {
+        'cpu' { @("audio-$version-bin-windows-x64-cpu-portable.zip") }
+        'vulkan' { @("audio-$version-bin-windows-x64-vulkan-portable.zip") }
+        'cuda' { @("audio-$version-bin-windows-x64-cuda12.4.zip", "audio-$version-cudart-windows-x64-cuda12.4.zip") }
+    }
+    $target = Join-Path $models $folder
+    $cli = Join-Path $target 'audiocpp_cli.exe'
+    $marker = Join-Path $target $assets[0]
+    # 仅在二进制和当前版本压缩包标记都存在时跳过，否则执行升级解压。
+    if ((Test-Path -LiteralPath $cli) -and (Test-Path -LiteralPath $marker)) { return }
+    New-Item -ItemType Directory -Force -Path $target | Out-Null
+    $release = Invoke-RestMethod "https://api.github.com/repos/0xShug0/audio.cpp/releases/tags/$version"
+    foreach ($assetName in $assets) {
+        Download-ReleaseZip $release $assetName $target
+    }
 }
 
 if ($Model -in @('All', 'Parakeet')) {
@@ -53,8 +70,9 @@ if ($Model -in @('All', 'Parakeet')) {
     Install-Weights 'csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8' 'parakeet-v3-int8' @('*.onnx', 'tokens.txt')
 }
 if ($Model -ne 'Parakeet') {
-    Install-AudioCpp $false
-    if ($Vulkan) { Install-AudioCpp $true }
+    Install-AudioCpp 'cpu'
+    if ($Vulkan) { Install-AudioCpp 'vulkan' }
+    if ($Cuda) { Install-AudioCpp 'cuda' }
 }
 if ($Model -in @('All', 'Granite470M')) {
     Install-Weights 'ibm-granite/granite-speech-5.0-470m-turboctc' 'granite-470m' @('*.json', 'model.safetensors')
@@ -67,4 +85,12 @@ if ($Model -in @('All', 'Granite2B')) {
     if (-not (Test-Path -LiteralPath $existing) -and -not $env:GRANITE_ASR_ALIGNER_DIR) {
         Install-Weights 'Qwen/Qwen3-ForcedAligner-0.6B' 'granite-aligner' @('*.json', '*.txt', '*.safetensors')
     }
+}
+if ($Model -in @('All', 'Cohere2')) {
+    # Cohere Transcribe 2.0 (2B Q8_0，对齐头保持 F32 精度)
+    Install-Weights 'audio-cpp/audio.cpp-gguf' 'cohere-transcribe-2' @('Cohere-Transcribe-2-GGUF/cohere-transcribe-2.0-q8_0.gguf')
+}
+if ($Model -in @('All', 'Cohere2Nano')) {
+    # Cohere Transcribe 2.0 Nano (450M Q8_0，对齐头保持 F32 精度)
+    Install-Weights 'audio-cpp/audio.cpp-gguf' 'cohere-transcribe-2' @('Cohere-Transcribe-2-GGUF/cohere-transcribe-2.0-nano-q8_0.gguf')
 }

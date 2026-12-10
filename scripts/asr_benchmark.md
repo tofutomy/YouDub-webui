@@ -28,17 +28,20 @@
 
 ## Windows 原生模型
 
-这三项会出现在网页的 ASR 模型菜单和快测菜单中。先安装对应模型的权重和独立运行时，再选择模型。
+这几项会出现在网页的 ASR 模型菜单和快测菜单中。先安装对应模型的权重和独立运行时，再选择模型。
 
 ```powershell
 .\scripts\install-native-asr.ps1 -Model Parakeet
 .\scripts\install-native-asr.ps1 -Model Granite470M -Vulkan
 .\scripts\install-native-asr.ps1 -Model Granite2B -Vulkan
-.\Benchmark-YouDub-ASR.cmd --model parakeet:tdt-0.6b-v3-int8 --model granite:5.0-470m-turboctc --model granite:5.0-2b --open
+.\scripts\install-native-asr.ps1 -Model Cohere2 -Cuda
+.\scripts\install-native-asr.ps1 -Model Cohere2Nano -Cuda
+.\Benchmark-YouDub-ASR.cmd --model cohere:transcribe-2.0 --model cohere:transcribe-2.0-nano --open
 ```
 
 - **Parakeet v3 INT8** 使用 Sherpa-ONNX CPU，按原生词元时间重建词和小数。当前 YouDub 选项支持英文。
 - **Granite 470M** 读取 audio.cpp 的原生词时间戳。**Granite 2B** 使用 Qwen3 强制对齐器补时间戳，个别对齐失败的块会在原始结果标为 `estimated`。当前两个 Granite 选项支持英文和日文。
+- **Cohere Transcribe 2.0 (2B / Nano 450M)** 使用 `audio.cpp v0.9.8+` 的 `cohere_asr2` 家族与 Q8_0 GGUF 权重（对齐头保持 F32 精度），内置 10ms 词级时间戳与自动静音分块，原生覆盖中/英/日等 14 种语言。默认优先选用已安装的 CUDA -> Vulkan -> CPU 后端，可通过 `COHERE_ASR_BACKEND`、`COHERE_ASR_TRANSCRIPT_MODE`（`verbatim`/`clean`）和 `COHERE_ASR_NUM_BEAMS` 覆盖。
 - Granite 默认使用 CPU。已装 Vulkan 且本机兼容时，可在 `.env` 设置 `GRANITE_ASR_BACKEND=vulkan`。Granite 2B 可通过 `GRANITE_ASR_KEYWORDS` 传入逗号分隔的英文游戏术语。比较无提示识别时应清空该变量。
 - 权重和运行时默认放在 `data\asr-models`。较大的 Granite 2B 权重约 4.6 GB。两款 Granite 使用各自的原始 checkpoint，运行时独立于 YouDub 的 Transformers 环境。
 

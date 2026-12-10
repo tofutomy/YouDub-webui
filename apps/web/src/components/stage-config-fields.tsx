@@ -40,6 +40,8 @@ export function AsrModelSelect({ id = "asr-model", value, onChange }: AsrModelSe
           <SelectItem value="parakeet:tdt-0.6b-v3-int8">{t.home.asrParakeet}</SelectItem>
           <SelectItem value="granite:5.0-470m-turboctc">{t.home.asrGranite470m}</SelectItem>
           <SelectItem value="granite:5.0-2b">{t.home.asrGranite2b}</SelectItem>
+          <SelectItem value="cohere:transcribe-2.0">{t.home.asrCohere2}</SelectItem>
+          <SelectItem value="cohere:transcribe-2.0-nano">{t.home.asrCohere2Nano}</SelectItem>
         </SelectContent>
       </Select>
     </div>

@@ -304,6 +304,42 @@ def test_stop_services_uses_port_fallback_for_untracked_youdub_backend(
     assert killed == [4560]
 
 
+def test_stop_services_falls_back_to_process_scan_when_port_pid_is_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """验证 Windows 返回监听 PID=0 时，能通过命令行归属兜底停止外部拉起的后端进程。"""
+    state_path = tmp_path / "webui_runtime.json"
+    killed: list[int] = []
+    port_open = {"8000": True}
+
+    def _fake_terminate(pid: int, timeout: float = 5.0) -> bool:
+        killed.append(pid)
+        port_open["8000"] = False
+        return True
+
+    monkeypatch.setattr(webui_ctl, "_listening_pids_on_port", lambda port: [])
+    monkeypatch.setattr(
+        webui_ctl,
+        "_is_port_open",
+        lambda host, port, timeout=0.3: port_open["8000"] if port == 8000 else False,
+    )
+    monkeypatch.setattr(
+        webui_ctl,
+        "_find_matching_service_root_pids",
+        lambda svc, root, *, port: [144748] if (svc == "backend" and port == 8000) else [],
+    )
+    monkeypatch.setattr(webui_ctl, "_terminate_process_tree", _fake_terminate)
+
+    res = webui_ctl.stop_services(
+        target="backend",
+        backend_port=8000,
+        repo_root=tmp_path,
+        state_path=state_path,
+    )
+    assert res == {"backend": "stopped"}
+    assert killed == [144748]
+
+
 def test_parse_args_open_override():
     """验证 Start-YouDub-Frontend.cmd 默认附带 --open 时，仍可用 --no-open 覆盖。"""
     args = webui_ctl.parse_args(

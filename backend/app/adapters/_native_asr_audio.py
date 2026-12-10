@@ -43,7 +43,26 @@ def chunk_ranges(pcm: np.ndarray):
         start = end
 
 
-def timed_sentences(words: list[dict], source: str) -> list[dict]:
+def _join_utterance_text(words: list[dict], language: str) -> str:
+    """按语言习惯拼接词列表文本（中/日文不插多余空格，英文按空格分隔）。"""
+    if language not in {"zh", "ja"}:
+        return " ".join(w["text"] for w in words)
+    parts: list[str] = []
+    for word in words:
+        token = word["text"]
+        if (
+            parts
+            and parts[-1][-1:].isascii()
+            and parts[-1][-1:].isalnum()
+            and token[:1].isascii()
+            and token[:1].isalnum()
+        ):
+            parts.append(" ")
+        parts.append(token)
+    return "".join(parts)
+
+
+def timed_sentences(words: list[dict], source: str, *, language: str = "en") -> list[dict]:
     if not words:
         return []
     result = []
@@ -54,15 +73,15 @@ def timed_sentences(words: list[dict], source: str) -> list[dict]:
         terminal = word["text"].rstrip("\"'”’)]").endswith((".", "?", "!", "。", "！", "？"))
         pause = gap >= 650 and span >= 1200
         if terminal or pause or span >= 24000:
-            result.append(_utterance(words[start:i]))
+            result.append(_utterance(words[start:i], language))
             start = i
-    result.append(_utterance(words[start:]))
+    result.append(_utterance(words[start:], language))
     return merge_source_decimal_splits(result, source)
 
 
-def _utterance(words):
+def _utterance(words, language: str = "en"):
     return {
-        "text": " ".join(w["text"] for w in words),
+        "text": _join_utterance_text(words, language),
         "start_time": words[0]["start_time"],
         "end_time": max(w["end_time"] for w in words),
         "words": words,

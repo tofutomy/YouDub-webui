@@ -74,3 +74,44 @@ def test_dubbing_keeps_boundaries_at_real_pause_or_speaker_change(tmp_path):
     _write_payload(base, [left, {**right, "speaker": "2"}])
     Sine(220).to_audio_segment(duration=2000, volume=-20).export(vocals, format="wav")
     assert prepare_dubbing_translation(base, vocals) == base
+
+
+def test_dubbing_merges_unfinished_bare_tail_and_clean_ellipsis_without_duplicating_restarts(tmp_path):
+    """后处理应合并裸尾半句和干净的省略号续接，但跳过口语重启/重复词。"""
+    rows = [
+        # 1. 裸尾半句（前句 8.7s 仅 16 字，触发放宽至 18s 上限合并）
+        _row(
+            "spark was changed in this manner as well so it can't be hitting a monster over and over in just.",
+            "电球也以这种方式被改了，所以它不能",
+            0, 8700,
+        ),
+        _row(
+            "The span of point six six seconds all of these things.",
+            "在0.66秒内对同一只怪物反复命中。所有这些都一样。",
+            8750, 17300,
+        ),
+        # 2. 干净的省略号续接（带/不带前导省略号）
+        _row("they're revamping the way that.", "他们正在重做……", 20000, 26000),
+        _row("caster weapons work.", "施法武器的运作方式。", 26050, 30000),
+        # 3. 口语重启带重复词，不应硬拼
+        _row("the most exciting time.", "最激动人心的时刻……", 32000, 37000),
+        _row("Of playing were big nerfs.", "……打游戏的时刻就是大削弱。", 37050, 42000),
+        # 4. 非前导省略号且后句以指示代词起新句，不应硬拼
+        _row("So it's just.", "所以这简直……", 44000, 45000),
+        _row("all the more to be excited.", "这更让人兴奋。", 45050, 50000),
+    ]
+    base = tmp_path / "translation.zh.json"
+    _write_payload(base, rows)
+    vocals = tmp_path / "vocals.wav"
+    Sine(220).to_audio_segment(duration=51000, volume=-20).export(vocals, format="wav")
+
+    joined = prepare_dubbing_translation(base, vocals)
+    payload = json.loads(joined.read_text(encoding="utf-8"))
+    assert [row["dst"] for row in payload["translation"]] == [
+        "电球也以这种方式被改了，所以它不能在0.66秒内对同一只怪物反复命中。所有这些都一样。",
+        "他们正在重做施法武器的运作方式。",
+        "最激动人心的时刻……",
+        "……打游戏的时刻就是大削弱。",
+        "所以这简直……",
+        "这更让人兴奋。",
+    ]

@@ -28,6 +28,8 @@ type VoiceRow = {
   source?: IndexVoiceSource
 }
 
+type VoiceView = "all" | "male" | "female"
+
 type Preview = { key: string; kind: "official" | "index"; url?: string; error?: string }
 
 type VoiceDrag = {
@@ -69,7 +71,7 @@ export function IndexVoiceManager() {
   const [sources, setSources] = useState<IndexVoiceSource[] | null>(null)
   const [settingsError, setSettingsError] = useState<string | null>(null)
   const [libraryError, setLibraryError] = useState<string | null>(null)
-  const [view, setView] = useState<"all" | "priority">("all")
+  const [view, setView] = useState<VoiceView>("all")
   const [sourceId, setSourceId] = useState("")
   const [group, setGroup] = useState("")
   const [category, setCategory] = useState("")
@@ -146,14 +148,14 @@ export function IndexVoiceManager() {
   const officialById = new Map(officialRows.map((row) => [row.key, row]))
   const priorityRows = references.map((reference): VoiceRow =>
     officialById.get(reference.catalog_id ?? "") ?? { key: reference.id, reference })
-  const rows = view === "priority"
-    ? priorityRows
-    : [...priorityRows.filter((row) => !row.voice), ...officialRows]
+  const rows = view === "all"
+    ? [...priorityRows.filter((row) => !row.voice), ...officialRows]
+    : priorityRows.filter(({ reference }) => reference?.group === view)
   const sourceRows = rows.filter((row) => !sourceId || (row.source?.id ?? "local") === sourceId)
   const categories = Array.from(new Set(sourceRows.flatMap(({ voice }) => voice?.categories ?? [])))
   const search = query.trim().toLocaleLowerCase()
   const matches = sourceRows.filter(({ voice, reference, source }) => {
-    if (group && (reference?.group ?? voice?.group) !== group) return false
+    if (view === "all" && group && (reference?.group ?? voice?.group) !== group) return false
     if (category && !voice?.categories.includes(category)) return false
     const fields = voice ? [voice.name, voice.id, source?.name, voice.style, voice.description,
       voice.language, ...voice.categories, ...(voice.tags ?? [])] : [
@@ -311,7 +313,7 @@ export function IndexVoiceManager() {
     }
   }
 
-  function selectView(next: "all" | "priority") {
+  function selectView(next: VoiceView) {
     setView(next)
     setSourceId("")
     setCategory("")
@@ -359,12 +361,16 @@ export function IndexVoiceManager() {
           <div className="inline-flex flex-wrap gap-1 rounded-lg bg-muted p-1">
             <Button type="button" size="sm" variant={view === "all" ? "outline" : "ghost"} aria-pressed={view === "all"}
               onClick={() => selectView("all")}>{strings.allVoices}</Button>
-            <Button type="button" size="sm" variant={view === "priority" ? "outline" : "ghost"} aria-pressed={view === "priority"}
-              onClick={() => selectView("priority")}>{strings.priority}</Button>
+            <Button type="button" size="sm" variant={view === "male" ? "outline" : "ghost"} aria-pressed={view === "male"}
+              onClick={() => selectView("male")}>{strings.malePriority}</Button>
+            <Button type="button" size="sm" variant={view === "female" ? "outline" : "ghost"} aria-pressed={view === "female"}
+              onClick={() => selectView("female")}>{strings.femalePriority}</Button>
           </div>
           <span role="status" className="text-xs tabular-nums text-muted-foreground">{matches.length} {strings.matches}</span>
         </div>
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-[1.5fr_1fr_.7fr_1fr]">
+        <div className={view === "all"
+          ? "grid gap-2 sm:grid-cols-2 lg:grid-cols-[1.5fr_1fr_.7fr_1fr]"
+          : "grid gap-2 sm:grid-cols-[1.5fr_1fr_1fr]"}>
           <Input aria-label={strings.search} placeholder={strings.search} value={query}
             onChange={(event) => { setQuery(event.target.value); setLimit(PAGE_SIZE) }} />
           <select aria-label={strings.source} className={selectStyle} value={sourceId}
@@ -373,24 +379,26 @@ export function IndexVoiceManager() {
             <option value="local">{strings.localSource}</option>
             {sources?.map((source) => <option key={source.id} value={source.id}>{source.name}</option>)}
           </select>
-          <select aria-label={strings.gender} className={selectStyle} value={group}
-            onChange={(event) => { setGroup(event.target.value); setLimit(PAGE_SIZE) }}>
-            <option value="">{strings.allGenders}</option>
-            <option value="male">{strings.male}</option>
-            <option value="female">{strings.female}</option>
-          </select>
+          {view === "all" && (
+            <select aria-label={strings.gender} className={selectStyle} value={group}
+              onChange={(event) => { setGroup(event.target.value); setLimit(PAGE_SIZE) }}>
+              <option value="">{strings.allGenders}</option>
+              <option value="male">{strings.male}</option>
+              <option value="female">{strings.female}</option>
+            </select>
+          )}
           <select aria-label={strings.category} className={selectStyle} value={category}
             onChange={(event) => { setCategory(event.target.value); setLimit(PAGE_SIZE) }}>
             <option value="">{strings.allCategories}</option>
             {categories.map((name) => <option key={name}>{name}</option>)}
           </select>
         </div>
-        {view === "priority" && matches.length > 1 && (
+        {view !== "all" && matches.length > 1 && (
           <p className="text-xs text-muted-foreground">{strings.dragSortHint}</p>
         )}
         {libraryError !== null && <p role="alert" className="text-sm text-destructive">{libraryError || strings.libraryError}</p>}
         {!sources && libraryError === null && view === "all" && <p role="status" className="text-sm text-muted-foreground">{strings.loading}</p>}
-        {matches.length === 0 && (view === "priority" ? !!settings : !!sources) && (
+        {matches.length === 0 && (view === "all" ? !!sources : !!settings) && (
           <p className="text-sm text-muted-foreground">{strings.empty}</p>
         )}
         {matches.length > 0 && (
@@ -409,7 +417,7 @@ export function IndexVoiceManager() {
               const rank = kind === "default" || displayIndex < 0 ? 0 : displayReferences.slice(0, displayIndex + 1).filter((voice) => voice.group === kind).length
               const activePreview = preview?.key === key ? preview : null
               const request = referenceRequest?.id === key ? referenceRequest : null
-              const sortable = view === "priority" && reference && rank > 0 &&
+              const sortable = view !== "all" && reference && rank > 0 &&
                 (references[index - 1]?.group === kind || references[index + 1]?.group === kind)
               const floating = activeDrag?.id === reference?.id ? activeDrag?.rect : undefined
               return (
@@ -456,7 +464,7 @@ export function IndexVoiceManager() {
                     <div className={sortable ? "min-w-0 pr-8" : "min-w-0"}>
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                         <h3 className="text-base font-semibold" title={voice?.id}>{label}</h3>
-                        {view === "priority" && rank > 0 ? (
+                        {view !== "all" && rank > 0 ? (
                           <span className="rounded bg-muted px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground">{groupLabel} #{rank}</span>
                         ) : reference && view === "all" ? (
                           <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">{strings.added}</span>

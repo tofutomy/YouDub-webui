@@ -119,6 +119,32 @@ _EN_MODAL_OR_AUX_BEFORE_ADVERB = frozenset({
     "do", "does", "did", "to", "just", "not",
 })
 
+# 英文必然未完结的词尾（即便下一块被 ASR 大写首字母，末尾孤立句号也应视为伪句号）
+_EN_ALWAYS_DANGLING_TAILS = (
+    _EN_DETERMINERS
+    | _EN_PREPOSITIONS
+    | _EN_CONJUNCTIONS
+    | frozenset({
+        "just", "very", "gonna", "wanna", "gotta", "being", "trying",
+        "making", "getting", "taking", "giving", "keeping", "letting", "causing", "allowing",
+        "it's", "that's", "there's", "here's", "i'm", "you're", "we're", "they're",
+        "he's", "she's", "i've", "you've", "we've", "they've",
+        "i'll", "you'll", "we'll", "they'll", "i'd", "you'd", "we'd", "they'd",
+    })
+)
+_EN_COPULA_AUX_TAILS = frozenset({"be", "been", "were", "was", "are", "is"})
+_EN_IRREGULAR_PARTICIPLES = frozenset({
+    "done", "gone", "made", "taken", "given", "shown", "known", "seen",
+    "built", "kept", "left", "sent", "broken", "chosen", "written", "spoken",
+    "driven", "drawn", "thrown", "grown", "blown", "worn", "torn",
+})
+_EN_MODAL_BEFORE_ADVERB_STRICT = frozenset({
+    "can", "could", "will", "would", "shall", "should", "may", "might", "must",
+    "to", "just", "not",
+})
+# 强制对齐器常剥离的标点与连字符，用于将原文标点无损投影回词级时间戳
+_ALIGN_STRIPPABLE_PUNCT = frozenset(".,!?;:。，！？；：、-\"'“”‘’()[]{}—–…")
+
 # 切分与重组参数（毫秒 / 词数）
 _MAX_JOIN_GAP_MS = 1500        # 超过该静音间隔视为新段落，不跨静音拼句
 _HARD_PAUSE_SPLIT_MS = 1200    # 重组块内部词间静音超过此值视为强断句边界
@@ -205,6 +231,7 @@ def _join_words_text(words: list[dict[str, Any]], language: str) -> str:
             prev_tail = parts[-1][-1] if parts and parts[-1] else ""
             if (not prev_tail
                     or token[0] in _ATTACH_LEADING_PUNCT
+                    or (token[0] == "-" and len(token) > 1)
                     or prev_tail in "([{\"'“/-"
                     or (language in {"zh", "ja"} and (_is_cjk_char(prev_tail) or _is_cjk_char(token[0])))):
                 parts.append(token)
@@ -213,21 +240,83 @@ def _join_words_text(words: list[dict[str, Any]], language: str) -> str:
     return _MULTI_SPACE_RE.sub(" ", "".join(parts)).strip()
 
 
-def _has_valid_words(utterance: dict[str, Any], language: str) -> bool:
-    """校验 utterance 的词级时间戳可用且不会丢失原文标点或字符。"""
+def _restore_words_punctuation(
+    utterance: dict[str, Any], language: str,
+) -> list[dict[str, Any]] | None:
+    """校验词级时间戳；若强制对齐词表缺少标点/连字符，则从原文无损投影补回。"""
     words = utterance.get("words")
     if not isinstance(words, list) or not words:
-        return False
+        return None
     text = (utterance.get("text") or "").strip()
     if not text:
-        return False
+        return None
     for w in words:
         if not isinstance(w, dict):
-            return False
+            return None
         if "text" not in w or "start_time" not in w or "end_time" not in w:
-            return False
+            return None
     rebuilt = _join_words_text(words, language)
-    return bool(rebuilt) and _compact(rebuilt) == _compact(text)
+    if rebuilt and _compact(rebuilt) == _compact(text):
+        return words
+
+    # 强制对齐器（如 Qwen3-ForcedAligner）输出的 words 不含标点与连字符，
+    # 按原文单调扫描把被剥离的标点无损挂回对应词元，避免重组时丢失标点或整段跳过。
+    pos = 0
+    n = len(text)
+    restored: list[dict[str, Any]] = []
+    total_words = len(words)
+    for idx, word in enumerate(words):
+        raw_token = str(word.get("text") or "")
+        core = "".join(ch for ch in raw_token if not ch.isspace() and ch not in _ALIGN_STRIPPABLE_PUNCT)
+        if not core:
+            clean_tok = raw_token.strip()
+            if not clean_tok:
+                continue
+            while pos < n and text[pos].isspace():
+                pos += 1
+            if not text.startswith(clean_tok, pos):
+                return None
+            restored.append({**word, "text": clean_tok})
+            pos += len(clean_tok)
+            continue
+
+        while pos < n and text[pos].isspace():
+            pos += 1
+        slice_start = pos
+        while pos < n and text[pos] in _ALIGN_STRIPPABLE_PUNCT:
+            pos += 1
+        for ch in core:
+            while pos < n and text[pos] in _ALIGN_STRIPPABLE_PUNCT:
+                pos += 1
+            if pos >= n or text[pos].casefold() != ch.casefold():
+                return None
+            pos += 1
+
+        if idx == total_words - 1:
+            tail = pos
+            while tail < n and text[tail] in _ALIGN_STRIPPABLE_PUNCT:
+                tail += 1
+            pos = tail
+        else:
+            tail = pos
+            while tail < n and text[tail] in _ALIGN_STRIPPABLE_PUNCT:
+                tail += 1
+            if tail > pos and (tail == n or text[tail].isspace()):
+                pos = tail
+
+        restored.append({**word, "text": text[slice_start:pos]})
+
+    if text[pos:].strip():
+        return None
+    rebuilt_restored = _join_words_text(restored, language)
+    if not rebuilt_restored or _compact(rebuilt_restored) != _compact(text):
+        return None
+    return restored
+
+
+def _has_valid_words(utterance: dict[str, Any], language: str) -> bool:
+    """校验 utterance 的词级时间戳可用且能无损还原原文字符与标点。"""
+    return _restore_words_punctuation(utterance, language) is not None
 
 
 def _ends_with_terminal_punct(text: str, next_text: str = "") -> bool:
@@ -585,21 +674,34 @@ def _has_spurious_period_split(prev_text: str, next_text: str) -> bool:
     """判断英文前句末尾孤立句号是否属于块边界伪标点（如 "they just make." | "sense ..."）。"""
     stripped = prev_text.strip()
     nxt = next_text.strip()
-    if not stripped.endswith(".") or stripped.endswith("...") or not nxt or not nxt[0].islower():
+    if not stripped.endswith(".") or stripped.endswith("...") or not nxt:
         return False
     tokens = stripped[:-1].strip().split()
     if not tokens:
         return False
     last = _normalize_word_token(tokens[-1])
-    if (
-        last in _EN_DETERMINERS
-        or last in _EN_PREPOSITIONS
-        or last in _EN_CONJUNCTIONS
-        or last in _EN_AUX_AND_MODIFIERS
-    ):
+    if last in _EN_ALWAYS_DANGLING_TAILS:
         return True
     prev = _normalize_word_token(tokens[-2]) if len(tokens) >= 2 else ""
-    return last.endswith("ly") and len(last) >= 5 and prev in _EN_MODAL_OR_AUX_BEFORE_ADVERB
+    if nxt[0].islower():
+        if last in _EN_AUX_AND_MODIFIERS:
+            return True
+        return last.endswith("ly") and len(last) >= 5 and prev in _EN_MODAL_OR_AUX_BEFORE_ADVERB
+    # 下一块首词被 ASR 独立大写时，仅对高置信度伪句号（情态+副词、系动词+分词）放行
+    nxt_first = _normalize_word_token(nxt.split(None, 1)[0])
+    if (
+        last.endswith("ly")
+        and len(last) >= 5
+        and prev in _EN_MODAL_BEFORE_ADVERB_STRICT
+        and nxt_first not in (_EN_STRONG_STARTERS | _EN_SUBJECT_STARTERS)
+    ):
+        return True
+    if last in _EN_COPULA_AUX_TAILS and (
+        (nxt_first.endswith(("ed", "ing")) and len(nxt_first) >= 5)
+        or nxt_first in _EN_IRREGULAR_PARTICIPLES
+    ):
+        return True
+    return False
 
 
 def _repair_spurious_period_boundaries(
@@ -617,26 +719,26 @@ def _repair_spurious_period_boundaries(
         if _speaker(prev) != _speaker(nxt):
             continue
         gap = int(nxt["start_time"]) - int(prev["end_time"])
-        if not (-100 <= gap <= 400):
+        if not (-100 <= gap <= 450):
             continue
         if _has_turn_near(turns, int(prev["end_time"]), int(nxt["start_time"])):
             continue
         if not _has_spurious_period_split(prev.get("text") or "", nxt.get("text") or ""):
             continue
-        if not _has_valid_words(nxt, language):
+        prev_words = _restore_words_punctuation(prev, language)
+        nxt_words = _restore_words_punctuation(nxt, language)
+        if not prev_words or not nxt_words:
             continue
         # 复制并剥离伪句号，仅当词级时间戳仍可无损还原文本时生效，避免丢失其它标点
         new_text = (prev.get("text") or "").rstrip()[:-1].rstrip()
-        words = prev.get("words")
-        if not isinstance(words, list) or not words:
-            continue
-        new_words = [dict(w) for w in words]
+        new_words = [dict(w) for w in prev_words]
         last_word_text = str(new_words[-1].get("text") or "")
         if last_word_text.rstrip().endswith(".") and not last_word_text.rstrip().endswith("..."):
             new_words[-1]["text"] = last_word_text.rstrip()[:-1]
         candidate = {**prev, "text": new_text, "words": new_words}
         if _has_valid_words(candidate, language):
             repaired[idx] = candidate
+            repaired[idx + 1] = {**nxt, "words": [dict(w) for w in nxt_words]}
     return repaired
 
 
@@ -647,9 +749,10 @@ def apply_speaker_timeline(utterances, language, timeline):
     for index, utterance in enumerate(utterances):
         start, end = int(utterance["start_time"]), int(utterance["end_time"])
         speaker = timeline.speaker_at(start, end)
-        if any(start < boundary < end for boundary in changes) and _has_valid_words(utterance, language):
+        restored_words = _restore_words_punctuation(utterance, language)
+        if any(start < boundary < end for boundary in changes) and restored_words is not None:
             groups = []
-            for word in utterance["words"]:
+            for word in restored_words:
                 label = timeline.speaker_at(int(word["start_time"]), int(word["end_time"]))
                 if groups and (label is None or groups[-1][0] in (None, label)):
                     groups[-1][1].append(word)
@@ -715,17 +818,19 @@ def resegment_utterances(
 
     while idx < total:
         current = utterances[idx]
-        if not _has_valid_words(current, language):
+        cur_words = _restore_words_punctuation(current, language)
+        if cur_words is None:
             result.append(current)
             idx += 1
             continue
 
         # 收集需要联合重组的连续段：前段未以句末标点结尾时，向后吸收同一说话人的后续段
-        run = [current]
+        run: list[tuple[dict[str, Any], list[dict[str, Any]]]] = [(current, cur_words)]
         while idx + 1 < total:
-            prev = run[-1]
+            prev, _ = run[-1]
             nxt = utterances[idx + 1]
-            if not _has_valid_words(nxt, language):
+            nxt_words = _restore_words_punctuation(nxt, language)
+            if nxt_words is None:
                 break
             if _ends_with_terminal_punct(prev.get("text") or ""):
                 break
@@ -737,16 +842,16 @@ def resegment_utterances(
             # 仅当字幕换人标记（>>）正好落在相邻两段边界附近时阻断跨段拼接
             if _has_turn_near(turns, int(prev["end_time"]), int(nxt["start_time"])):
                 break
-            run.append(nxt)
+            run.append((nxt, nxt_words))
             idx += 1
 
         idx += 1
 
         # 单个已闭合且不过长的 utterance 保持原样，不改变原有干净句界
         if len(run) == 1:
-            only = run[0]
+            only, only_words = run[0]
             dur = int(only["end_time"]) - int(only["start_time"])
-            wcount = len(only.get("words") or ())
+            wcount = len(only_words)
             ended = _ends_with_terminal_punct(only.get("text") or "")
             closed_duration, closed_words = sentence_limits or (_SOFT_MAX_DURATION_MS, _SOFT_MAX_WORDS)
             open_duration, open_words = sentence_limits or (_UNPUNCT_MAX_DURATION_MS, _UNPUNCT_MAX_WORDS)
@@ -755,15 +860,14 @@ def resegment_utterances(
                 continue
             if not ended and dur <= open_duration and wcount <= open_words:
                 # 单段末尾无标点但已无后续可接（如静音后或片尾），若内部无句末标点也无需拆
-                words = only["words"]
-                if not any(_is_word_terminal(words, i) for i in range(len(words) - 1)):
+                if not any(_is_word_terminal(only_words, i) for i in range(len(only_words) - 1)):
                     result.append(only)
                     continue
 
-        combined_words = [w for item in run for w in item["words"]]
+        combined_words = [w for _, words_list in run for w in words_list]
         chunks = _split_word_run(combined_words, language, pause_index, turns, sentence_limits)
         for chunk in chunks:
-            built = _build_utterance(chunk, run[0], language)
+            built = _build_utterance(chunk, run[0][0], language)
             if built is not None:
                 result.append(built)
 

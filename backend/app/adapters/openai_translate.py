@@ -963,10 +963,46 @@ def _read_meta(session: Path) -> dict[str, Any]:
 
 
 def _speaker(utt: dict[str, Any]) -> str:
-    additions = utt.get("additions") or {}
-    if isinstance(additions, dict):
-        return str(additions.get("speaker") or "1")
-    return "1"
+    speaker = str(utt.get("speaker") or "")
+    if speaker.startswith(("spk-", "unknown-")):
+        return speaker
+    additions = utt.get("additions")
+    if isinstance(additions, dict) and additions.get("speaker"):
+        return str(additions["speaker"])
+    return speaker or "1"
+
+
+def restore_translation_speakers(asr_file: Path, translation_file: Path) -> int:
+    """给逐句对得上的旧译文补回分人标记，保留现有译文和时间戳。"""
+    from .youtube_assets import _save
+
+    payload = json.loads(translation_file.read_text(encoding="utf-8"))
+    rows = payload["translation"]
+    prefixes = ("spk-", "unknown-")
+    if all(str(row.get("speaker", "")).startswith(prefixes) for row in rows):
+        return 0
+
+    utterances = json.loads(asr_file.read_text(encoding="utf-8"))["result"]["utterances"]
+    if len(rows) != len(utterances):
+        return 0
+
+    for row, utterance in zip(rows, utterances):
+        speaker = _speaker(utterance)
+        current = str(row.get("speaker", ""))
+        if (not speaker.startswith(prefixes)
+                or row.get("src") != utterance["text"].strip()
+                or row.get("start_time") != utterance["start_time"]
+                or row.get("end_time") != utterance["end_time"]
+                or (current.startswith(prefixes) and current != speaker)):
+            return 0
+
+    restored = 0
+    for row, utterance in zip(rows, utterances):
+        if not str(row.get("speaker", "")).startswith(prefixes):
+            row["speaker"] = _speaker(utterance)
+            restored += 1
+    _save(translation_file, json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8"))
+    return restored
 
 
 def _format_ts(ms: float) -> str:

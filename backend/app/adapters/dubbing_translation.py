@@ -11,6 +11,14 @@ from .youtube_assets import _save
 
 _DUBBING_FILE = "translation.dub.zh.json"
 _MAX_JOINED_MS = 15_000
+# 前句被跨句语序搬空导致字数严重偏稀时，适度放宽合并时长上限以消除半句长静音。
+_MAX_UNDERFILLED_JOINED_MS = 18_000
+_MAX_JOINED_ZH_CHARS = 75
+_UNDERFILLED_CHARS_PER_SEC = 3.0
+_ZH_PUNCT_BOUNDARY = frozenset("。！？.!?,，、；;：:…—-\"'”’)]}》」』】")
+_ELLIPSIS_RESTART_PREFIXES = (
+    "这", "那", "我", "你", "他", "她", "它", "但", "不过", "所以", "而且", "因为", "如果",
+)
 _ENOUGH_TAIL = re.compile(r"(?:\bnot|n['’]t)\s+(?:really|quite)$", re.I)
 _GAIN_TAIL = re.compile(r"\b(?:get(?:ting)?|gain(?:ing)?|receiv(?:e|ing)|obtain(?:ing)?)$", re.I)
 _DEGREE = re.compile(r"(并不|不)(?:太|怎么|是很)(?:…+|\.{3,})?$")
@@ -27,6 +35,56 @@ _PREDICATE_ZH = re.compile(r"^(?:就会|会|将|能|可以|让|使)")
 _WORD = re.compile(r"\w+")
 
 
+def _non_punct_len(text: str) -> int:
+    return sum(1 for ch in text if not ch.isspace() and ch not in _ZH_PUNCT_BOUNDARY)
+
+
+def _is_underfilled_left(left: dict[str, Any]) -> bool:
+    """判断前句译文相对于原片时长是否明显过稀（典型如批量翻译把后半句语义挪到了下一行）。"""
+    duration_ms = int(left["end_time"]) - int(left["start_time"])
+    if duration_ms < 3000:
+        return False
+    chars = _non_punct_len(left.get("dst") or "")
+    return chars / (duration_ms / 1000.0) < _UNDERFILLED_CHARS_PER_SEC
+
+
+def _join_unfinished_clause(left: dict[str, Any], right: dict[str, Any]) -> str | None:
+    """在不改动翻译规则的前提下，后处理合并证据明确的中文未完结半句与紧邻续句。"""
+    first_dst, next_dst = (left.get("dst") or "").strip(), (right.get("dst") or "").strip()
+    if not first_dst or not next_dst:
+        return None
+    if len("".join(first_dst.split())) + len("".join(next_dst.split())) > _MAX_JOINED_ZH_CHARS:
+        return None
+
+    # 1. 前句以裸中文/字母收尾（无任何标点），说明译文明确停在半句中（如 "所以它不能" + "在0.66秒内..."）。
+    if first_dst[-1] not in _ZH_PUNCT_BOUNDARY and next_dst[0] not in _ZH_PUNCT_BOUNDARY:
+        if first_dst[-1] == next_dst[0]:
+            return None
+        if len(first_dst) >= 2 and next_dst.startswith(first_dst[-2:]):
+            return None
+        return first_dst + next_dst
+
+    # 2. 前句以省略号收尾（如 "他们正在重做……" + "施法武器……" 或 "还有大规模的……" + "……调整"）。
+    if first_dst.endswith(("……", "...")):
+        prefix = first_dst.rstrip("….").rstrip()
+        if not prefix or prefix[-1] in _ZH_PUNCT_BOUNDARY:
+            return None
+        has_leading_ellipsis = next_dst.startswith(("……", "..."))
+        suffix = next_dst.lstrip("….").lstrip()
+        if not suffix or suffix[0] in _ZH_PUNCT_BOUNDARY:
+            return None
+        # 避免把口语重启/重复词（如 "最激动人心的时刻……" + "……打游戏的时刻"）硬拼出叠词。
+        if prefix[-1] == suffix[0]:
+            return None
+        if len(prefix) >= 2 and prefix[-2:] in suffix[:8]:
+            return None
+        if not has_leading_ellipsis and suffix.startswith(_ELLIPSIS_RESTART_PREFIXES):
+            return None
+        return prefix + suffix
+
+    return None
+
+
 def _joined_text(left: dict[str, Any], right: dict[str, Any]) -> str | None:
     first_src, next_src = left["src"].strip(), right["src"].strip()
     first_dst, next_dst = left["dst"].strip(), right["dst"].strip()
@@ -40,7 +98,7 @@ def _joined_text(left: dict[str, Any], right: dict[str, Any]) -> str | None:
             if prefix.endswith((",", "，")):
                 prefix = prefix[:-1] + "。"
             return prefix + "此外，" + next_dst[duplicate.end():]
-    return None
+    return _join_unfinished_clause(left, right)
 
 
 def _candidate(left: dict[str, Any], right: dict[str, Any], max_gap: int) -> str | None:
@@ -50,7 +108,8 @@ def _candidate(left: dict[str, Any], right: dict[str, Any], max_gap: int) -> str
         return None
     if not 0 <= right["start_time"] - left["end_time"] <= max_gap:
         return None
-    if not right["start_time"] < right["end_time"] <= left["start_time"] + _MAX_JOINED_MS:
+    max_span = _MAX_UNDERFILLED_JOINED_MS if _is_underfilled_left(left) else _MAX_JOINED_MS
+    if not right["start_time"] < right["end_time"] <= left["start_time"] + max_span:
         return None
     return _joined_text(left, right)
 

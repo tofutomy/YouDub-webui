@@ -235,7 +235,7 @@ def generate_tts(
     progress_callback: Callable[[int, str], None] | None = None,
     check_cancelled: Callable[[], None] | None = None,
 ) -> Path:
-    from ._tts_text_normalize import normalize_tts_text
+    from ._tts_text_normalize import prepare_tts_text
     language = _LANGUAGES.get(target_language)
     if language is None:
         raise ValueError(f"IndexTTS 2.5 暂不支持配音语言：{target_language}")
@@ -257,9 +257,12 @@ def generate_tts(
     jobs, references, speaker_stamps = [], [], {}
     for index, row in enumerate(items, start=1):
         text = (row.get("dst") or row.get("zh") or "").strip()
-        if text and text_normalize:
-            # 仅改写发往 IndexTTS 的配音文本，同时自动纳入签名以隔离缓存
-            text = normalize_tts_text(text, target_language=row.get("dst_lang") or target_language)
+        # 仅改写发往 IndexTTS 的配音文本（去除括号备注，按需词条口语化），同时自动纳入签名以隔离缓存
+        text = prepare_tts_text(
+            text,
+            target_language=row.get("dst_lang") or target_language,
+            text_normalize=text_normalize,
+        )
         reference = vocals_dir / f"{index:04d}.wav"
         if text and not _ready_audio(reference):
             raise ValueError(f"第 {index} 句的原声切片缺失或无效，无法参考原句情绪。")

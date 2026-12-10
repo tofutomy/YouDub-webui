@@ -181,7 +181,7 @@ def generate_tts(
 ) -> Path:
     """按翻译结果逐句调用 Qwen3-TTS 生成克隆配音切片。"""
     from ._tts_reference import ReferenceWindowResolver
-    from ._tts_text_normalize import normalize_tts_text
+    from ._tts_text_normalize import prepare_tts_text
     from .dubbing_translation import dubbing_segment_dir
 
     output_dir = dubbing_segment_dir(session, translation_file, "tts")
@@ -206,9 +206,12 @@ def generate_tts(
             output_file = output_dir / f"{index:04d}.wav"
             if not output_file.exists():
                 text = (item.get("dst") or item.get("zh") or "").strip()
-                if text and text_normalize:
-                    # 仅在配音输入侧做游戏词条口语化预处理，保留原字幕不变
-                    text = normalize_tts_text(text, target_language=item.get("dst_lang") or target_language)
+                # 仅在配音输入侧去除括号备注并按需做词条口语化，保留原字幕不变
+                text = prepare_tts_text(
+                    text,
+                    target_language=item.get("dst_lang") or target_language,
+                    text_normalize=text_normalize,
+                )
                 if not text:
                     # 极少数空译文句写出极短静音，避免下游合并阶段缺文件
                     sf.write(output_file, np.zeros(int(_DEFAULT_SILENCE_SR * 0.1), dtype=np.float32), _DEFAULT_SILENCE_SR)

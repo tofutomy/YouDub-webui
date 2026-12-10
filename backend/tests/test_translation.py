@@ -65,6 +65,9 @@ def test_translate_asr_writes_schema_with_speaker_and_lang(tmp_path, monkeypatch
     metadata.mkdir()
     asr_file = metadata / "asr.json"
     _write_asr(asr_file, 2)
+    payload = json.loads(asr_file.read_text(encoding="utf-8"))
+    payload["result"]["utterances"][0]["speaker"] = "spk-01"
+    asr_file.write_text(json.dumps(payload), encoding="utf-8")
 
     _stub_preprocess(monkeypatch)
     _stub_translate_batch(monkeypatch, lambda t: f"zh:{t}")
@@ -74,8 +77,35 @@ def test_translate_asr_writes_schema_with_speaker_and_lang(tmp_path, monkeypatch
     assert [i["dst"] for i in items] == ["zh:S0.", "zh:S1."]
     assert {i["src_lang"] for i in items} == {"en"}
     assert {i["dst_lang"] for i in items} == {"zh"}
-    assert {i["speaker"] for i in items} == {"1"}
+    assert [i["speaker"] for i in items] == ["spk-01", "1"]
     assert items[0]["start_time"] == 0
+
+
+def test_restore_translation_speakers_requires_same_source_and_timing(tmp_path):
+    asr_file = tmp_path / "asr_fixed.json"
+    translation_file = tmp_path / "translation.zh.json"
+    asr_file.write_text(json.dumps({"result": {"utterances": [
+        {"text": "Hello.", "start_time": 0, "end_time": 1000, "speaker": "spk-01"},
+        {"text": "Thanks.", "start_time": 1100, "end_time": 2000, "speaker": "spk-02"},
+    ]}}), encoding="utf-8")
+    original = {
+        "translation": [
+            {"src": "Hello.", "dst": "你好。", "start_time": 0, "end_time": 1000, "speaker": "1"},
+            {"src": "Thanks.", "dst": "谢谢。", "start_time": 1100, "end_time": 1999, "speaker": "1"},
+        ],
+    }
+    translation_file.write_text(json.dumps(original), encoding="utf-8")
+    assert openai_translate.restore_translation_speakers(asr_file, translation_file) == 0
+    assert json.loads(translation_file.read_text(encoding="utf-8")) == original
+
+    original["translation"][1]["end_time"] = 2000
+    translation_file.write_text(json.dumps(original), encoding="utf-8")
+    assert openai_translate.restore_translation_speakers(asr_file, translation_file) == 2
+    repaired = json.loads(translation_file.read_text(encoding="utf-8"))
+    for row, expected in zip(original["translation"], ("spk-01", "spk-02")):
+        row["speaker"] = expected
+    assert repaired == original
+    assert openai_translate.restore_translation_speakers(asr_file, translation_file) == 0
 
 
 def test_translate_asr_output_filename_uses_target_lang(tmp_path, monkeypatch):

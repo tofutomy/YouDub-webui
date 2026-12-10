@@ -570,11 +570,29 @@ _BAD_RIGHT_WORDS = {
     "about", "into", "onto", "out", "up", "down", "off", "over",
 }
 
-# 30 秒硬切边界处，ARK 强行补上孤立句号时常见的悬空虚词结尾
+# 30 秒硬切边界处，ARK 强行补上孤立句号时常见的悬空虚词/必然未完结词尾
 _DANGLING_TAIL_WORDS = {
     "a", "an", "the", "of", "to", "in", "on", "at", "for", "with", "from",
     "by", "as", "into", "about", "and", "but", "or", "so", "because", "if",
     "when", "while", "that", "which", "my", "your", "his", "her", "our", "their",
+    "just", "very", "gonna", "wanna", "gotta", "being", "trying",
+    "making", "getting", "taking", "giving", "keeping", "letting", "causing", "allowing",
+    "it's", "that's", "there's", "here's", "i'm", "you're", "we're", "they're",
+    "he's", "she's", "i've", "you've", "we've", "they've",
+    "i'll", "you'll", "we'll", "they'll", "i'd", "you'd", "we'd", "they'd",
+}
+
+# 块尾接大写分词续词时可明确判定未完结的系动词/助动词
+_COPULA_AUX_TAIL = {"be", "been", "were", "was", "are", "is"}
+_IRREGULAR_PARTICIPLES = {
+    "done", "gone", "made", "taken", "given", "shown", "known", "seen",
+    "built", "kept", "left", "sent", "broken", "chosen", "written", "spoken",
+    "driven", "drawn", "thrown", "grown", "blown", "worn", "torn",
+}
+# 必然要求后续接动词的情态/不定式/修饰词（其后接 -ly 副词加伪句号时即便下块首字母大写也应缝合）
+_MODAL_BEFORE_ADVERB_STRICT = {
+    "can", "could", "will", "would", "shall", "should", "may", "might", "must",
+    "to", "just", "not",
 }
 
 # 块尾接小写续词时，明显不能独立收句的系动词/助动词/及物轻动词与修饰词
@@ -963,12 +981,28 @@ def _has_spurious_chunk_period(text: str, next_text: str, language: str) -> bool
     if last in _DANGLING_TAIL_WORDS:
         return True
     next_clean = next_text.strip()
-    if not next_clean or not next_clean[0].islower():
+    if not next_clean:
         return False
-    if last in _DANGLING_VERB_OR_AUX_TAIL:
-        return True
     prev = _clean_word_key(tokens[-2]) if len(tokens) >= 2 else ""
-    if last.endswith("ly") and len(last) >= 5 and prev in _MODAL_OR_AUX_BEFORE_ADVERB:
+    if next_clean[0].islower():
+        if last in _DANGLING_VERB_OR_AUX_TAIL:
+            return True
+        if last.endswith("ly") and len(last) >= 5 and prev in _MODAL_OR_AUX_BEFORE_ADVERB:
+            return True
+        return False
+    # ARK 独立识别下一 VAD 块时常把块首续词大写（如 "can't be." | "Done..."、"will just randomly." | "Create..."）
+    next_first = _clean_word_key(next_clean.split(None, 1)[0])
+    if (
+        last.endswith("ly")
+        and len(last) >= 5
+        and prev in _MODAL_BEFORE_ADVERB_STRICT
+        and next_first not in (_STRONG_CLAUSE_STARTERS | _SUBJECT_STARTERS)
+    ):
+        return True
+    if last in _COPULA_AUX_TAIL and (
+        (next_first.endswith(("ed", "ing")) and len(next_first) >= 5)
+        or next_first in _IRREGULAR_PARTICIPLES
+    ):
         return True
     return False
 
@@ -996,7 +1030,7 @@ def _stitch_cross_chunk_utterances(
             stitched
             and stitched[-1].get("words")
             and group[0].get("words")
-            and -100 <= group[0]["start_time"] - stitched[-1]["end_time"] <= 350
+            and -100 <= group[0]["start_time"] - stitched[-1]["end_time"] <= 450
             and _is_truncated_chunk_ending(stitched[-1]["text"], language, group[0]["text"])
         ):
             prev = stitched.pop()

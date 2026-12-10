@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from typing import Callable
 
+import numpy as np
 import soundfile as sf
 
 from ..config import MODEL_CACHE_DIR
@@ -73,7 +74,7 @@ def generate_tts(
     target_language: str | None = None,
 ) -> Path:
     from ._tts_reference import ReferenceWindowResolver
-    from ._tts_text_normalize import normalize_tts_text
+    from ._tts_text_normalize import prepare_tts_text
     from .dubbing_translation import dubbing_segment_dir
 
     output_dir = dubbing_segment_dir(session, translation_file, "tts")
@@ -104,10 +105,20 @@ def generate_tts(
                 cfg = float(os.getenv("VOXCPM_CFG_VALUE", "2.0"))
                 steps = int(os.getenv("VOXCPM_INFERENCE_TIMESTEPS", "10"))
                 text = item.get("dst") or item.get("zh", "")
-                if text_normalize:
-                    # 仅改写送入语音合成的文本，不修改译文与字幕文件
-                    text = normalize_tts_text(text, target_language=item.get("dst_lang") or target_language)
-                if use_hifi:
+                # 仅改写送入语音合成的文本（去除括号备注，按需词条口语化），不修改译文与字幕文件
+                text = prepare_tts_text(
+                    text,
+                    target_language=item.get("dst_lang") or target_language,
+                    text_normalize=text_normalize,
+                )
+                if not text:
+                    # 整句为空或仅含括号备注时写出极短静音，避免空文本送入模型
+                    sf.write(
+                        output_file,
+                        np.zeros(int(model.tts_model.sample_rate * 0.1), dtype=np.float32),
+                        model.tts_model.sample_rate,
+                    )
+                elif use_hifi:
                     own_ref = vocals_dir / f"{index:04d}.wav"
                     src_text = (item.get("src") or "").strip()
                     own_valid = own_ref.is_file() and (not short_ref_window or sf.info(own_ref).duration * 1000 >= min_reference_ms)
@@ -135,7 +146,8 @@ def generate_tts(
                         cfg_value=cfg,
                         inference_timesteps=steps,
                     )
-                sf.write(output_file, wav, model.tts_model.sample_rate)
+                if text:
+                    sf.write(output_file, wav, model.tts_model.sample_rate)
             if progress_callback:
                 progress = round(index / total * 100)
                 progress_callback(progress, f"Prepared {index}/{total} TTS clips")

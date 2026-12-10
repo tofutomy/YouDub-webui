@@ -654,3 +654,49 @@ def test_align_prefers_participle_clause_over_sticky_preposition():
         "which then also reset the cooldown of my stealth",
         "allowing me to jump to the next mob pack with my stealth to repeat the same thing over and over again.",
     ]
+
+
+def test_stitch_cross_chunk_repairs_capitalized_continuation_for_dangling_tails():
+    """下一 VAD 块被 ARK 独立大写时，对必然悬空尾词、情态+副词与系动词+分词也应剥离伪句号并缝合。"""
+    def _mk(text: str, start: int, step: int = 220) -> list[dict[str, Any]]:
+        tokens = [t.strip(".,!?") for t in text.split() if t.strip(".,!?")]
+        words = []
+        cur = start
+        for tok in tokens:
+            words.append({"text": tok, "start_time": cur, "end_time": cur + step})
+            cur += step
+        return [{"text": text, "start_time": start, "end_time": cur, "words": words}]
+
+    # 1. "...in just." | "The span..." -> 必然悬空尾词 "just" 不受下块首字母大写阻断
+    c1 = _mk("spark was changed so it can't hit over and over in just.", 1000)
+    c2 = _mk("The span of point six six seconds.", c1[0]["end_time"] + 150)
+    stitched_just = _stitch_cross_chunk_utterances([c1, c2], "en")
+    assert len(stitched_just) == 1
+    assert stitched_just[0]["text"] == "spark was changed so it can't hit over and over in just The span of point six six seconds."
+
+    # 2. "...can't be." | "Done while moving." -> 系动词 + 大写分词
+    c3 = _mk("mace skills can't be.", 1000)
+    c4 = _mk("Done while moving.", c3[0]["end_time"] + 100)
+    stitched_participle = _stitch_cross_chunk_utterances([c3, c4], "en")
+    assert len(stitched_participle) == 1
+    assert stitched_participle[0]["text"] == "mace skills can't be Done while moving."
+
+    # 3. "...will just randomly." | "Create puppets." -> 情态+副词 + 大写动词
+    c5 = _mk("now it will just randomly.", 1000)
+    c6 = _mk("Create puppets of your character.", c5[0]["end_time"] + 100)
+    stitched_adv = _stitch_cross_chunk_utterances([c5, c6], "en")
+    assert len(stitched_adv) == 1
+    assert stitched_adv[0]["text"] == "now it will just randomly Create puppets of your character."
+
+    # 4. 390ms 极短换气间隔（<= 450ms）也应缝合
+    c7 = _mk("i've been begging g g g to just.", 1000)
+    c8 = _mk("destroy the game balance.", c7[0]["end_time"] + 390)
+    stitched_gap = _stitch_cross_chunk_utterances([c7, c8], "en")
+    assert len(stitched_gap) == 1
+    assert stitched_gap[0]["text"] == "i've been begging g g g to just destroy the game balance."
+
+    # 5. 完整句 "...how it is." | "The next thing..." -> 不误合
+    c9 = _mk("That is just how it is.", 1000)
+    c10 = _mk("The next thing is wild.", c9[0]["end_time"] + 120)
+    kept = _stitch_cross_chunk_utterances([c9, c10], "en")
+    assert [u["text"] for u in kept] == ["That is just how it is.", "The next thing is wild."]

@@ -42,7 +42,7 @@ MIN_FOLLOWING_STRETCH_TEMPO = 0.84
 FOLLOWING_STRETCH_LEAD_MS = 850
 MIN_STRETCH_GAIN_MS = 40
 EXCESS_DUBBING_PAUSE_MS = 1000
-ALIGNMENT_VERSION = 7
+ALIGNMENT_VERSION = 8
 
 
 def split_audio_by_translation(
@@ -300,8 +300,9 @@ def _is_mid_sentence_break(item: dict) -> bool:
     if dst.endswith(("，", ",", "、", "；", ";", "：", ":", "……", "...", "——", "--")):
         return True
     src = (item.get("src") or "").strip().rstrip("\"'”’)]}")
-    # 同时存在原文与译文且均无句末标点时，说明属于无标点句中切分（例如 "which then" -> "而这又"）。
-    if src and dst and src[-1] not in ".!?。！？" and dst[-1] not in ".!?。！？":
+    # 同时存在原文与译文且译文没有句末标点时（即便原文末尾被 ASR 强行加了伪句号，
+    # 例如 "in just." -> "所以它不能"），也视为明显未完结的半句切分。
+    if src and dst and dst[-1] not in ".!?。！？":
         return True
     return False
 

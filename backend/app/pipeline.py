@@ -578,11 +578,16 @@ class PipelineRunner:
         enhance_dubbing_audio = normalize_dubbing_enhance_mode(task.get("enhance_dubbing_audio"))
         speaker_timeline = None
         if task.get("speaker_diarization"):
+            from .adapters.openai_translate import restore_translation_speakers
             from .adapters.speaker_diarization import read_speaker_timeline
 
             speaker_timeline = read_speaker_timeline(session)
             if speaker_timeline is None:
                 raise ValueError("缺少音频分人结果，请从句子划分阶段重跑。")
+            asr_fixed = _require(self.artifacts.asr_fixed_file, "asr_fixed_file")
+            restored = restore_translation_speakers(asr_fixed, translation_file)
+            if restored:
+                self.stage_message("split_audio", f"已从现有分句补回 {restored} 条说话人标记")
         self.artifacts.vocals_dir = split_audio_by_translation(
             vocals_file,
             translation_file,

@@ -10,7 +10,11 @@ import numpy as np
 import soundfile as sf
 
 from backend.app.adapters import indextts, qwen3_tts, voxcpm
-from backend.app.adapters._tts_text_normalize import normalize_tts_text
+from backend.app.adapters._tts_text_normalize import (
+    normalize_tts_text,
+    prepare_tts_text,
+    strip_tts_parentheticals,
+)
 
 
 def test_normalize_tts_text_handles_game_affix_symbols_and_preserves_safe_cases():
@@ -178,3 +182,119 @@ def test_qwen3_and_indextts_honor_text_normalize_option(monkeypatch, tmp_path):
     assert dir_off != dir_on
     assert manifests[0]["jobs"][0]["text"] == "召唤物技能+2"
     assert manifests[1]["jobs"][0]["text"] == "召唤物技能加2"
+
+
+def test_strip_tts_parentheticals_and_prepare_tts_text():
+    """验证提交配音前自动去掉中英文/嵌套括号备注，整理多余空白与标点，且保留正常文本。"""
+    assert strip_tts_parentheticals("我希望 Grinding Gear Games（GGG）继续加油。") == "我希望 Grinding Gear Games继续加油。"
+    assert strip_tts_parentheticals("我希望 Grinding Gear Games (GGG) 继续加油。") == "我希望 Grinding Gear Games 继续加油。"
+    assert strip_tts_parentheticals("技能（包括火焰（持续）伤害）生效。") == "技能生效。"
+    assert strip_tts_parentheticals("前半句，（译注：略），后半句。") == "前半句，后半句。"
+    assert strip_tts_parentheticals("Hello (note), world (test)!") == "Hello, world!"
+    # 整句仅含括号备注或剥离后只剩孤立标点时返回空串，由 TTS 输出极短静音
+    assert strip_tts_parentheticals("（观众笑声）") == ""
+    assert strip_tts_parentheticals("（笑声）。") == ""
+    assert strip_tts_parentheticals("普通句子没有括号。") == "普通句子没有括号。"
+
+    # prepare_tts_text 无论是否开启 text_normalize 都会去掉括号备注；开启时继续做词条口语化
+    assert prepare_tts_text("所有技能+1（不含光环）", target_language="zh", text_normalize=False) == "所有技能+1"
+    assert prepare_tts_text("所有技能+1（不含光环）", target_language="zh", text_normalize=True) == "所有技能加1"
+
+
+def test_all_tts_adapters_strip_parentheticals_without_mutating_subtitles(monkeypatch, tmp_path):
+    """验证 VoxCPM / Qwen3-TTS / IndexTTS 均在送入配音前剥离括号备注，且不改原字幕文件。"""
+    sr = 16000
+    session = tmp_path / "session"
+    vocals_dir = session / "segments" / "vocals"
+    vocals_dir.mkdir(parents=True)
+    sf.write(vocals_dir / "0001.wav", np.full(sr * 2, 0.1, dtype=np.float32), sr)
+    sf.write(vocals_dir / "0002.wav", np.full(sr * 2, 0.1, dtype=np.float32), sr)
+
+    raw_payload = {
+        "translation": [
+            {
+                "src": "I love Grinding Gear Games.",
+                "dst": "我很喜欢 Grinding Gear Games（GGG）这次的改动。",
+                "dst_lang": "zh",
+                "start_time": 0,
+                "end_time": 2000,
+                "speaker": "1",
+            },
+            {
+                "src": "(laughter)",
+                "dst": "（笑声）",
+                "dst_lang": "zh",
+                "start_time": 2000,
+                "end_time": 3000,
+                "speaker": "1",
+            },
+        ]
+    }
+    translation_file = tmp_path / "translation.zh.json"
+    raw_text = json.dumps(raw_payload, ensure_ascii=False)
+    translation_file.write_text(raw_text, encoding="utf-8")
+
+    # 1. VoxCPM：第 1 句去括号，第 2 句全括号输出静音不调用模型
+    vox_calls: list[dict] = []
+
+    class FakeVoxCPM:
+        tts_model = SimpleNamespace(sample_rate=sr)
+
+        def generate(self, **kwargs):
+            vox_calls.append(kwargs)
+            return np.zeros(sr // 2, dtype=np.float32)
+
+    monkeypatch.setattr(voxcpm, "_load_model", lambda: FakeVoxCPM())
+    vox_dir = voxcpm.generate_tts(
+        translation_file, vocals_dir, session / "vox", tts_mode="controllable_clone", short_ref_window=False,
+    )
+    assert len(vox_calls) == 1
+    assert vox_calls[0]["text"] == "我很喜欢 Grinding Gear Games这次的改动。"
+    assert (vox_dir / "0002.wav").is_file()
+
+    # 2. Qwen3-TTS
+    qwen_calls: list[dict] = []
+
+    class FakeQwen3:
+        def generate_voice_clone(self, **kwargs):
+            qwen_calls.append(kwargs)
+            return [np.zeros(sr // 2, dtype=np.float32)], sr
+
+    monkeypatch.setattr(qwen3_tts, "_load_model", lambda: FakeQwen3())
+    qwen_dir = qwen3_tts.generate_tts(
+        translation_file, vocals_dir, session / "qwen", tts_mode="qwen3_xvec", target_language="zh",
+    )
+    assert len(qwen_calls) == 1
+    assert qwen_calls[0]["text"] == "我很喜欢 Grinding Gear Games这次的改动。"
+    assert (qwen_dir / "0002.wav").is_file()
+
+    # 3. IndexTTS
+    runtime = tmp_path / "indextts_runtime"
+    for relative in ("Scripts/python.exe", "bin/python"):
+        exe = runtime / "engine" / ".venv" / relative
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.touch()
+    weights = runtime / "checkpoints"
+    weights.mkdir(exist_ok=True)
+    for name in ("config.yaml", "gpt.pth"):
+        (weights / name).touch()
+    sf.write(runtime / "speaker.wav", np.full(320, 0.1, dtype=np.float32), sr)
+    monkeypatch.setenv("INDEXTTS_RUNTIME_DIR", str(runtime))
+    monkeypatch.delenv("INDEXTTS_SPEAKER_WAV", raising=False)
+
+    manifests: list[dict] = []
+
+    def fake_run(python, engine, manifest, rt, total, progress_callback, check_cancelled):
+        req = json.loads(manifest.read_text(encoding="utf-8"))
+        manifests.append(req)
+        for job in req["jobs"]:
+            sf.write(Path(job["output"]), np.full(160, 0.1, dtype=np.float32), sr)
+
+    monkeypatch.setattr(indextts, "_run_inference", fake_run)
+    indextts.generate_tts(translation_file, vocals_dir, session / "index", target_language="zh")
+    assert manifests[0]["jobs"][0]["text"] == "我很喜欢 Grinding Gear Games这次的改动。"
+    assert manifests[0]["jobs"][1]["text"] == ""
+    assert manifests[0]["jobs"][1]["emotion_audio"] is None
+
+    # 原译文文件（字幕来源）保持原样，括号备注不丢失
+    assert translation_file.read_text(encoding="utf-8") == raw_text

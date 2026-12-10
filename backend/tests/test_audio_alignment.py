@@ -521,3 +521,15 @@ def test_mid_sentence_boundary_relaxes_vocal_pause_threshold_and_preserves_follo
     assert audio.MIN_STRETCH_TEMPO <= second["tempo"] < 1.0
     assert third["actual_start_time"] < 5500
     assert 0 <= third["actual_start_time"] - second["actual_end_time"] <= audio.BRIDGE_GAP_MS + 35
+
+
+def test_mid_sentence_break_detects_unpunctuated_zh_tail_despite_spurious_src_period():
+    """原文被 ASR 误加伪句号、但中文译文无句末标点时，仍应判定为未完结半句。"""
+    assert audio._is_mid_sentence_break({
+        "src": "spark was changed so it can't be hitting over and over again in just.",
+        "dst": "电球也以这种方式被改了，所以它不能",
+    }) is True
+    assert audio._is_mid_sentence_break({
+        "src": "The same is true for spark.",
+        "dst": "电球也是一样。",
+    }) is False

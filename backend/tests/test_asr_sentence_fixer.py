@@ -348,8 +348,8 @@ def test_resegment_respects_speaker_change_large_gap_and_turn_boundary(tmp_path)
     assert [u["speaker"] for u in out] == ["A", "B", "B"]
 
 
-def test_resegment_skips_when_words_lack_punctuation_matching_text(tmp_path):
-    """当词列表丢失原文标点（例如某些强制对齐后端）时，应安全保留原始切分不丢标点。"""
+def test_resegment_restores_forced_aligner_punctuation_and_skips_mismatched_words(tmp_path):
+    """强制对齐词表缺少标点时应无损投影原文标点再重组；仅在词表与原文真正失配时安全跳过。"""
     utts = [
         {
             "text": "Hello, world",
@@ -370,11 +370,30 @@ def test_resegment_skips_when_words_lack_punctuation_matching_text(tmp_path):
             ],
         },
     ]
-    asr_file, session = _write_asr(tmp_path, utts, duration=5000)
+    asr_file, session = _write_asr(tmp_path / "punct", utts, duration=5000)
     fixed = asr_sentence_fixer.fix_asr_sentences(asr_file, session, start_pad=0, end_pad=0)
     out = json.loads(fixed.read_text(encoding="utf-8"))["result"]["utterances"]
+    assert [u["text"] for u in out] == ["Hello, world next part."]
 
-    assert [u["text"] for u in out] == ["Hello, world", "next part."]
+    # 词表真正缺失或与原文不匹配时仍安全透传，不丢失文本
+    broken = [
+        {
+            "text": "Hello, world",
+            "start_time": 0,
+            "end_time": 2000,
+            "words": [{"text": "Hello", "start_time": 0, "end_time": 900}],
+        },
+        {
+            "text": "next part.",
+            "start_time": 2100,
+            "end_time": 4000,
+            "words": [{"text": "other", "start_time": 2100, "end_time": 4000}],
+        },
+    ]
+    asr_file2, session2 = _write_asr(tmp_path / "mismatch", broken, duration=5000)
+    fixed2 = asr_sentence_fixer.fix_asr_sentences(asr_file2, session2, start_pad=0, end_pad=0)
+    out2 = json.loads(fixed2.read_text(encoding="utf-8"))["result"]["utterances"]
+    assert [u["text"] for u in out2] == ["Hello, world", "next part."]
 
 
 def test_resegment_then_merge_short_sentences(tmp_path):
@@ -451,3 +470,39 @@ def test_resegment_repairs_spurious_chunk_period_before_lowercase_continuation(t
 
     assert len(out) == 1
     assert "they just make sense there's no long stretch" in out[0]["text"]
+
+
+def test_resegment_repairs_forced_aligner_spurious_period_and_splits_at_real_pause(tmp_path):
+    """强制对齐词表无标点且下块首字母大写时（如 in just. | The span...），asr_fix 应缝合并按真实停顿重切。"""
+    tokens_a = ["spark", "was", "changed", "in", "this", "manner", "as", "well", "so", "it", "can't", "be", "hitting", "a", "monster", "over", "and", "over", "again", "in", "just"]
+    tokens_b1 = ["The", "span", "of", "point", "six", "six", "seconds"]
+    tokens_b2 = ["all", "of", "these", "things", "if", "you", "look", "at", "the", "top", "end", "if", "you", "look", "at", "the", "taming", "ring"]
+    words_a = _whisper_words(tokens_a, 1000, 380)
+    words_b1 = _whisper_words(tokens_b1, words_a[-1]["end_time"] + 150, 360)
+    # "seconds" -> "all" 之间放 520ms 真实停顿
+    words_b2 = _whisper_words(tokens_b2, words_b1[-1]["end_time"] + 520, 360)
+    tokens_b = tokens_b1 + tokens_b2
+    words_b = words_b1 + words_b2
+    utts = [
+        {
+            "text": " ".join(tokens_a) + ".",
+            "start_time": words_a[0]["start_time"],
+            "end_time": words_a[-1]["end_time"],
+            "words": words_a,
+        },
+        {
+            "text": " ".join(tokens_b) + ".",
+            "start_time": words_b[0]["start_time"],
+            "end_time": words_b[-1]["end_time"],
+            "words": words_b,
+        },
+    ]
+    asr_file, session = _write_asr(tmp_path, utts, duration=25000)
+
+    fixed = asr_sentence_fixer.fix_asr_sentences(asr_file, session, start_pad=0, end_pad=0, asr_model="arkasr:test")
+    out = json.loads(fixed.read_text(encoding="utf-8"))["result"]["utterances"]
+
+    assert [u["text"] for u in out] == [
+        " ".join(tokens_a) + " " + " ".join(tokens_b1),
+        " ".join(tokens_b2) + ".",
+    ]

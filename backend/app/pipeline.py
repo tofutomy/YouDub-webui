@@ -469,7 +469,7 @@ class PipelineRunner:
             vocals = _require(self.artifacts.vocals_file, "vocals_file")
             self.stage_message("asr_fix", "正在从原人声区分说话人")
             speaker_timeline = get_speaker_timeline(vocals, session)
-            speakers = {turn.speaker for turn in speaker_timeline.turns}
+            speakers = {turn.speaker for turn in speaker_timeline.turns if turn.speaker is not None}
             self.stage_message("asr_fix", f"音频分人：{len(speakers)} 人，{len(speaker_timeline.turns)} 个发言段")
         self.artifacts.asr_fixed_file = fix_asr_sentences(
             asr_file, session, language=source.asr_language,

@@ -742,45 +742,99 @@ def _repair_spurious_period_boundaries(
     return repaired
 
 
-def apply_speaker_timeline(utterances, language, timeline):
+def _speaker_word_groups(text, words, timeline, split_speakers, turn_starts, pause_index):
+    from itertools import accumulate
+
+    from .audio import CONTIGUOUS_MID_SENTENCE_VOCAL_PAUSE_MS
+
+    labels = [timeline.speaker_at(int(word["start_time"]), int(word["end_time"])) for word in words]
+    unconfirmed = [label is None and timeline.has_unconfirmed(int(word["start_time"]), int(word["end_time"]))
+                   for word, label in zip(words, labels)]
+    boundaries = set()
+    caption_boundaries = set()
+    pause_boundaries = set()
+    source_spaces = set(accumulate(map(len, text.split())))
+    offset = 0
+    for index, (left, right) in enumerate(zip(words, words[1:]), 1):
+        left_start, left_end = int(left["start_time"]), int(left["end_time"])
+        right_start = int(right["start_time"])
+        offset += len(_compact(left["text"]))
+        cue = bisect_right(turn_starts, left_start)
+        if cue < len(turn_starts) and turn_starts[cue] <= right_start:
+            boundaries.add(index)
+            caption_boundaries.add(index)
+        elif unconfirmed[index - 1] or unconfirmed[index]:
+            # 对离群词只在原句内部承接，保留独立回应、完整句尾和明显停顿。
+            next_text = (" " if offset in source_spaces else "") + right["text"].lstrip()
+            pause = max(right_start - left_end, pause_index.pause_ms(left_end, right_start))
+            if _ends_with_terminal_punct(left["text"], next_text) or pause >= _HARD_PAUSE_SPLIT_MS:
+                boundaries.add(index)
+            elif pause >= CONTIGUOUS_MID_SENTENCE_VOCAL_PAUSE_MS:
+                # 短气口削弱同人归属的证据，沿用原分句的强停顿门槛决定是否断开。
+                pause_boundaries.add(index)
+
+    assignment_boundaries = boundaries | pause_boundaries
+    for index, word in enumerate(words):
+        if unconfirmed[index] and index not in assignment_boundaries and index + 1 not in assignment_boundaries:
+            labels[index] = timeline.speaker_at(int(word["start_time"]), int(word["end_time"]), include_candidates=True)
+            unconfirmed[index] = labels[index] is None
+
+    groups = []
+    group_label = None
+    group_unconfirmed = False
+    previous_caption_speaker = None
+    for index, (word, label, uncertain) in enumerate(zip(words, labels, unconfirmed)):
+        speaker_changed = group_label is not None and label is not None and label != group_label
+        uncertainty_changed = group_unconfirmed != uncertain and (group_label is not None or label is not None)
+        if not groups or index in boundaries or (split_speakers and (speaker_changed or uncertainty_changed)):
+            previous_caption_speaker = groups[-1][0] if groups and index in caption_boundaries else None
+            groups.append([None, []])
+            group_label = None
+            group_unconfirmed = False
+        group_label = group_label or label
+        group_unconfirmed |= uncertain
+        # 字幕明确换人而声纹仍重复时，保留接话边界并暂不认领说话人。
+        groups[-1][0] = None if group_unconfirmed or group_label == previous_caption_speaker else group_label
+        groups[-1][1].append(word)
+    return groups
+
+
+def apply_speaker_timeline(utterances, language, timeline, *, turn_starts=(), pause_index=None):
     """先按换人断开可用的词流，再把音频说话人标签写给后续分句。"""
     result = []
     changes = timeline.changes
+    pause_index = pause_index or _VocalPauseIndex(None)
     for index, utterance in enumerate(utterances):
         start, end = int(utterance["start_time"]), int(utterance["end_time"])
         speaker = timeline.speaker_at(start, end)
-        restored_words = _restore_words_punctuation(utterance, language)
-        if any(start < boundary < end for boundary in changes) and restored_words is not None:
-            groups = []
-            for word in restored_words:
-                label = timeline.speaker_at(int(word["start_time"]), int(word["end_time"]))
-                if groups and (label is None or groups[-1][0] in (None, label)):
-                    groups[-1][1].append(word)
-                    if groups[-1][0] is None and label is not None:
-                        groups[-1][0] = label
-                else:
-                    groups.append([label, [word]])
-            if language == "en":
-                for (_, head), (_, tail) in zip(groups, groups[1:]):
-                    if not head or not tail:
-                        continue
-                    word = tail[0]
-                    gap = int(word["start_time"]) - int(head[-1]["end_time"])
-                    near_change = any(abs(int(word["start_time"]) - cut) < 120 for cut in changes)
-                    # 换人点可能略早。把紧接介词并结束上一句的词留给上一位说话人。
-                    if (near_change and gap < 100
-                            and _normalize_word_token(head[-1]["text"]) in (_EN_PREPOSITIONS | _EN_DETERMINERS)
-                            and _ends_with_terminal_punct(word["text"])):
-                        head.append(tail.pop(0))
-                groups = [group for group in groups if group[1]]
-            if len(groups) > 1:
-                for group, (label, words) in enumerate(groups):
-                    row = _build_utterance(words, utterance, language)
-                    if row is not None:
-                        result.append(_set_audio_speaker(row, label or f"unknown-{index}-{group}"))
-                continue
-            if groups and groups[0][0] is not None:
+        split_speakers = any(start < boundary < end for boundary in changes)
+        unconfirmed = timeline.has_unconfirmed(start, end)
+        if split_speakers or unconfirmed or any(start < cue < end for cue in turn_starts):
+            restored_words = _restore_words_punctuation(utterance, language)
+            if restored_words is not None:
+                groups = _speaker_word_groups(utterance["text"], restored_words, timeline, split_speakers, turn_starts, pause_index)
+                if language == "en" and split_speakers:
+                    for (left_label, head), (right_label, tail) in zip(groups, groups[1:]):
+                        if not head or len(tail) < 2 or left_label is None or right_label is None or left_label == right_label:
+                            continue
+                        word = tail[0]
+                        gap = int(word["start_time"]) - int(head[-1]["end_time"])
+                        near_change = any(abs(int(word["start_time"]) - cut) < 120 for cut in changes)
+                        # 换人点可能略早，保留介词后的句尾词，同时保护已确认的单词接话。
+                        if (near_change and gap < 100
+                                and not _has_turn_near(turn_starts, int(head[-1]["end_time"]), int(word["start_time"]))
+                                and _normalize_word_token(head[-1]["text"]) in (_EN_PREPOSITIONS | _EN_DETERMINERS)
+                                and _ends_with_terminal_punct(word["text"])):
+                            head.append(tail.pop(0))
+                if len(groups) > 1:
+                    for group, (label, words) in enumerate(groups):
+                        row = _build_utterance(words, utterance, language)
+                        if row is not None:
+                            result.append(_set_audio_speaker(row, label or f"unknown-{index}-{group}"))
+                    continue
                 speaker = groups[0][0]
+            elif unconfirmed:
+                speaker = None
         result.append(_set_audio_speaker(utterance, speaker or f"unknown-{index}"))
     return result
 
@@ -799,6 +853,7 @@ def resegment_utterances(
     turn_starts: list[int] | None = None,
     vocals_file: Path | None = None,
     sentence_limits: tuple[int, int] | None = None,
+    pause_index: _VocalPauseIndex | None = None,
 ) -> list[dict[str, Any]]:
     """对存在句中切分或超长无标点流的 utterances 按词级时间戳重新切句。
 
@@ -811,7 +866,7 @@ def resegment_utterances(
 
     turns = turn_starts or []
     utterances = _repair_spurious_period_boundaries(utterances, language, turns)
-    pause_index = _VocalPauseIndex(vocals_file)
+    pause_index = pause_index or _VocalPauseIndex(vocals_file)
     result: list[dict[str, Any]] = []
     idx = 0
     total = len(utterances)

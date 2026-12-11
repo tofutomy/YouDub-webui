@@ -324,7 +324,7 @@ def fix_asr_sentences(asr_file: Path, session: Path,
 
     data = json.loads(Path(asr_file).read_text(encoding="utf-8"))
     from ._asr_punctuation import merge_source_decimal_splits
-    from ._asr_resegment import apply_speaker_timeline, resegment_utterances
+    from ._asr_resegment import _VocalPauseIndex, apply_speaker_timeline, resegment_utterances
 
     result = data["result"]
     utterances = merge_source_decimal_splits(result["utterances"], result.get("text") or "")
@@ -337,11 +337,13 @@ def fix_asr_sentences(asr_file: Path, session: Path,
 
         turn_starts = [cue.start for cue in read_session_cues(session) if cue.text.startswith(">>")]
 
-    if speaker_timeline is not None:
-        utterances = apply_speaker_timeline(utterances, language, speaker_timeline)
-
     # 利用词级时间戳与原片人声停顿修复句中硬切（无 words 字段时自动透传）
     vocals_file = session / "media" / "audio_vocals.wav"
+    pause_index = _VocalPauseIndex(vocals_file if vocals_file.is_file() else None)
+    if speaker_timeline is not None:
+        utterances = apply_speaker_timeline(
+            utterances, language, speaker_timeline, turn_starts=turn_starts, pause_index=pause_index,
+        )
     sentence_limits = None
     if language == "en" and asr_model.startswith("arkasr:"):
         from .ark_asr import EN_SENTENCE_LIMITS
@@ -351,8 +353,8 @@ def fix_asr_sentences(asr_file: Path, session: Path,
         utterances,
         language=language,
         turn_starts=turn_starts,
-        vocals_file=vocals_file if vocals_file.is_file() else None,
         sentence_limits=sentence_limits,
+        pause_index=pause_index,
     )
 
     new_utts = _normalize(utterances)

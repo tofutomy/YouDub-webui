@@ -64,7 +64,9 @@ def split_audio_by_translation(
     state_file = output_dir / ".split_audio_state.json"
     desired_state = {"enhance_dubbing_audio": enhance_mode}
     if speaker_timeline is not None:
-        desired_state["speaker_turns"] = [[turn.start, turn.end, turn.speaker] for turn in speaker_timeline.turns]
+        desired_state["speaker_turns"] = [
+            [turn.start, turn.end, turn.speaker, turn.candidate] for turn in speaker_timeline.turns
+        ]
 
     cached_state = None
     if state_file.is_file():
@@ -116,9 +118,14 @@ def split_audio_by_translation(
         start = max(0, int(item["start_time"]) - 80)
         end = min(len(audio), int(item["end_time"]) + 160)
         if speaker_timeline is not None and (speaker := item.get("speaker")):
-            bounds = speaker_timeline.reference_bounds(speaker, start, end)
-            if bounds is not None:
-                start, end = bounds
+            if isinstance(speaker, str) and speaker.startswith("unknown-"):
+                # 归属未确认时只保留本句参考，不借到相邻说话人的人声。
+                start = max(0, int(item["start_time"]))
+                end = min(len(audio), int(item["end_time"]))
+            else:
+                bounds = speaker_timeline.reference_bounds(speaker, start, end)
+                if bounds is not None:
+                    start, end = bounds
         audio[start:end].export(output_file, format="wav")
 
     state_file.write_text(json.dumps(desired_state, ensure_ascii=False), encoding="utf-8")

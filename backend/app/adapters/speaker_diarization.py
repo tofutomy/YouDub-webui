@@ -19,15 +19,19 @@ from .youtube_assets import _save
 
 logger = logging.getLogger(__name__)
 _RATE = 16_000
-_VERSION = 1
+_VERSION = 2
 _VAD_MODEL = "speech_fsmn_vad_zh-cn-16k-common-pytorch"
+_MAX_UNCONFIRMED_BRIDGE_MS = 2250
+_MIN_BRIDGE_SIMILARITY = 0.60
+_BRIDGE_SIMILARITY_MARGIN = 0.08
 
 
 @dataclass(frozen=True)
 class SpeakerTurn:
     start: int
     end: int
-    speaker: str
+    speaker: str | None
+    candidate: str | None = None
 
 
 @dataclass(frozen=True)
@@ -37,22 +41,36 @@ class SpeakerTimeline:
 
     @property
     def changes(self) -> list[int]:
-        return [right.start for left, right in zip(self.turns, self.turns[1:]) if left.speaker != right.speaker]
+        confirmed = [turn for turn in self.turns if turn.speaker is not None]
+        return [right.start for left, right in zip(confirmed, confirmed[1:]) if left.speaker != right.speaker]
+
+    def has_unconfirmed(self, start: int, end: int) -> bool:
+        return any(turn.speaker is None and turn.start < end and start < turn.end for turn in self.turns)
 
     def reference_bounds(self, speaker: str, start: int, end: int) -> tuple[int, int] | None:
         """在当前句内取与指定说话人重合最多的一段，避免前后留白碰到另一人。"""
-        bounds = [(max(start, turn.start), min(end, turn.end)) for turn in self.turns
-                  if turn.speaker == speaker and turn.start < end and turn.end > start]
+        bounds = []
+        for turn in self.turns:
+            if turn.start >= end:
+                break
+            if turn.end <= start or speaker not in (turn.speaker, turn.candidate):
+                continue
+            left, right = max(start, turn.start), min(end, turn.end)
+            if bounds and bounds[-1][1] == left:
+                bounds[-1] = (bounds[-1][0], right)
+            else:
+                bounds.append((left, right))
         return max(bounds, key=lambda span: span[1] - span[0], default=None)
 
-    def speaker_at(self, start: int, end: int) -> str | None:
-        overlaps: dict[str, int] = defaultdict(int)
+    def speaker_at(self, start: int, end: int, *, include_candidates: bool = False) -> str | None:
+        overlaps: dict[str | None, int] = defaultdict(int)
         for turn in self.turns:
             if turn.start >= end:
                 break
             overlap = min(end, turn.end) - max(start, turn.start)
             if overlap > 0:
-                overlaps[turn.speaker] += overlap
+                speaker = turn.speaker or (turn.candidate if include_candidates else None)
+                overlaps[speaker] += overlap
         if not overlaps:
             return None
         speaker = max(overlaps, key=overlaps.get)
@@ -74,10 +92,10 @@ def _from_payload(data: dict) -> SpeakerTimeline:
     return SpeakerTimeline(tuple(SpeakerTurn(**row) for row in data["turns"]), data["voices"])
 
 
-def _read_cached(session: Path) -> dict | None:
+def _read_cached(session: Path, *, allow_legacy: bool = False) -> dict | None:
     try:
         data = json.loads(_cache_file(session).read_text(encoding="utf-8"))
-        if data["version"] == _VERSION:
+        if data["version"] == _VERSION or (allow_legacy and data["version"] == 1):
             return data
     except (OSError, ValueError, KeyError, TypeError):
         pass
@@ -85,7 +103,8 @@ def _read_cached(session: Path) -> dict | None:
 
 
 def read_speaker_timeline(session: Path) -> SpeakerTimeline | None:
-    data = _read_cached(session)
+    # 老任务单独重跑配音阶段时继续读取与现有译文配套的时间线。
+    data = _read_cached(session, allow_legacy=True)
     return _from_payload(data) if data else None
 
 
@@ -165,23 +184,57 @@ def _infer_turns(audio: np.ndarray, weights: Path, vad: Path) -> list[SpeakerTur
             labels = SpectralCluster(max_num_spks=min(4, len(chunks) - 2))(vectors)
         else:
             labels = np.zeros(len(chunks), dtype=int)
+    return _turns_from_clusters(chunks, labels, vectors)
 
+
+def _turns_from_clusters(chunks, labels: np.ndarray, vectors: np.ndarray) -> list[SpeakerTurn]:
     # 不用默认的一秒平滑，否则会把短接话并回邻近说话人。
     merged = []
-    for (start, end), label in zip(chunks, labels):
+    for index, ((start, end), label) in enumerate(zip(chunks, labels)):
+        # HDBSCAN 的负标签表示离群窗口，保留时间范围供分句判断。
+        label = max(-1, int(label))
         if merged and merged[-1][2] == label and merged[-1][1] >= start:
             merged[-1][1] = end
+            merged[-1][4] = index + 1
         else:
-            merged.append([start, end, int(label)])
+            merged.append([start, end, label, index, index + 1])
     for left, right in zip(merged, merged[1:]):
         if left[1] > right[0]:
             left[1] = right[0] = (left[1] + right[0]) / 2
-    speaker_ids = dict.fromkeys(row[2] for row in merged)
+    speaker_ids = dict.fromkeys(row[2] for row in merged if row[2] >= 0)
     names = {label: f"spk-{i:02d}" for i, label in enumerate(speaker_ids, 1)}
+    candidates = _unconfirmed_candidates(merged, labels, vectors, names)
     return [
-        SpeakerTurn(round(start), round(end), names[label])
-        for start, end, label in merged if end > start
+        SpeakerTurn(round(start), round(end), names.get(label), candidates.get(index))
+        for index, (start, end, label, _, _) in enumerate(merged) if end > start
     ]
+
+
+def _unconfirmed_candidates(merged, labels: np.ndarray, vectors: np.ndarray, names) -> dict[int, str]:
+    if not names or np.all(labels >= 0):
+        return {}
+    known = list(names)
+    centers = np.stack([vectors[labels == label].mean(axis=0) for label in known])
+    centers /= np.maximum(np.linalg.norm(centers, axis=1, keepdims=True), 1e-8)
+    unit_vectors = vectors / np.maximum(np.linalg.norm(vectors, axis=1, keepdims=True), 1e-8)
+    scores = unit_vectors @ centers.T
+    candidates = {}
+    for index, (previous, current, following) in enumerate(zip(merged, merged[1:], merged[2:]), 1):
+        start, end, label, first, stop = current
+        neighbor = previous[2]
+        if (label >= 0 or neighbor < 0 or neighbor != following[2]
+                or start != previous[1] or end != following[0] or end - start > _MAX_UNCONFIRMED_BRIDGE_MS):
+            continue
+        column = known.index(neighbor)
+        similarity = scores[first:stop, column]
+        if not np.all(similarity >= _MIN_BRIDGE_SIMILARITY):
+            continue
+        # 多人时要求明显更接近两侧同一人，避免把小声插话借给相邻人。
+        other = scores[first:stop, np.arange(len(known)) != column]
+        if other.size and not np.all(similarity - other.max(axis=1) >= _BRIDGE_SIMILARITY_MARGIN):
+            continue
+        candidates[index] = names[neighbor]
+    return candidates
 
 
 def _voice_types(audio: np.ndarray, turns: list[SpeakerTurn], classifier: Path) -> dict[str, str]:
@@ -197,7 +250,7 @@ def _voice_types(audio: np.ndarray, turns: list[SpeakerTurn], classifier: Path) 
     model = ort.InferenceSession(str(classifier), options, providers=["CPUExecutionProvider"])
     by_speaker = defaultdict(list)
     for turn in turns:
-        if turn.end - turn.start >= 850:
+        if turn.speaker is not None and turn.end - turn.start >= 850:
             by_speaker[turn.speaker].append(turn)
 
     result = {}

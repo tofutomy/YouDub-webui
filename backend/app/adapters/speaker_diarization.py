@@ -1,26 +1,53 @@
-"""使用本地 CAM++ 从原人声生成供 ASR 分句和配音共享的说话人时间线。"""
+"""使用本地 CAM++ 或 NVIDIA Nemotron-3 从原人声生成供 ASR 分句和配音共享的说话人时间线。"""
 from __future__ import annotations
 
 import hashlib
 import json
 import logging
 import os
+import subprocess
 from collections import defaultdict
 from dataclasses import asdict, dataclass
 from math import gcd
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Literal
 
 import numpy as np
 import soundfile as sf
 from scipy.signal import resample_poly
 
-from ..config import DATA_DIR, MODEL_CACHE_DIR
+from ..config import DATA_DIR, MODEL_CACHE_DIR, REPO_ROOT
 from .youtube_assets import _save
 
 logger = logging.getLogger(__name__)
+# 原声区分说话人模式定义（关闭 / 本地 CAM++ 声纹聚类 / NVIDIA Nemotron-3 端到端分人）
+SpeakerDiarizationMode = Literal["off", "campplus", "nemotron3"]
+SPEAKER_DIARIZATION_MODES: tuple[SpeakerDiarizationMode, ...] = ("off", "campplus", "nemotron3")
+DEFAULT_SPEAKER_DIARIZATION_MODE: SpeakerDiarizationMode = "off"
+# 子进程仅透传运行所需的系统环境变量，避免泄露服务凭据。
+_WORKER_ENV_NAMES = frozenset({
+    "APPDATA", "CUDA_PATH", "CUDA_VISIBLE_DEVICES", "DEVICE", "HOMEDRIVE", "HOMEPATH",
+    "LOCALAPPDATA", "PATH", "PROGRAMDATA", "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TMP",
+    "USERNAME", "USERPROFILE", "WINDIR",
+})
+_NEMOTRON_MERGE_GAP_MS = 40
+_NEMOTRON_MIN_SEGMENT_MS = 50
 _RATE = 16_000
-_VERSION = 2
+_VERSION = 3
 _VAD_MODEL = "speech_fsmn_vad_zh-cn-16k-common-pytorch"
+# 过滤极低能量的 VAD 静音/底噪误检切片（同时满足绝对与相对阈值，避免误伤轻声录音）。
+_MIN_CHUNK_RMS = 0.006
+_MIN_CHUNK_RMS_RATIO = 0.10
+# 切片数足够多时，将仅占 1 块的孤立噪点簇降级为未确认离群块，防止谱聚类冒出假说话人。
+_MIN_CLUSTER_CHUNKS = 2
+_MIN_CLUSTER_DEMOTE_TOTAL = 20
+# 超过 2048 块时改走 UMAP+HDBSCAN，并固定随机种子保证分人结果可复现。
+_UMAP_HDBSCAN_THRESHOLD = 2048
+_UMAP_RANDOM_STATE = 42
+# 用原始 192 维 CAM++ 声纹直接回收高置信度 HDBSCAN 离群块（-1），消除单人长视频被密度裁剪拆碎的问题。
+_RECOVER_MIN_SIMILARITY = 0.65
+_RECOVER_SIMILARITY_MARGIN = 0.12
 _MAX_UNCONFIRMED_BRIDGE_MS = 2250
 _MIN_BRIDGE_SIMILARITY = 0.60
 _BRIDGE_SIMILARITY_MARGIN = 0.08
@@ -80,8 +107,71 @@ class SpeakerTimeline:
         return speaker
 
 
+def normalize_speaker_diarization_mode(value: object, *, strict: bool = False) -> SpeakerDiarizationMode:
+    """将布尔/整型/字符串形式的原声分人配置统一规整为 off / campplus / nemotron3。"""
+    if value is None:
+        return DEFAULT_SPEAKER_DIARIZATION_MODE
+    if isinstance(value, bool):
+        return "campplus" if value else "off"
+    if isinstance(value, int):
+        if value == 0:
+            return "off"
+        if value == 1:
+            return "campplus"
+        if value == 2:
+            return "nemotron3"
+        if strict:
+            raise ValueError(f"不支持的原声分人模式：{value!r}")
+        return DEFAULT_SPEAKER_DIARIZATION_MODE
+    if isinstance(value, str):
+        cleaned = value.strip().lower()
+        if not cleaned:
+            if strict:
+                raise ValueError("原声分人模式不能为空。")
+            return DEFAULT_SPEAKER_DIARIZATION_MODE
+        if cleaned in {"off", "false", "0", "none"}:
+            return "off"
+        if cleaned in {"campplus", "cam++", "true", "1", "on"}:
+            return "campplus"
+        if cleaned in {"nemotron3", "nemotron-3", "nemotron", "2"}:
+            return "nemotron3"
+    if strict:
+        raise ValueError(f"不支持的原声分人模式：{value!r}")
+    return DEFAULT_SPEAKER_DIARIZATION_MODE
+
+
+def is_speaker_diarization_enabled(value: object) -> bool:
+    """判断任务配置是否启用了原声区分说话人。"""
+    return normalize_speaker_diarization_mode(value) != "off"
+
+
 def _runtime() -> Path:
     return Path(os.getenv("SPEAKER_DIARIZATION_DIR") or DATA_DIR / "3d-speaker").expanduser()
+
+
+def _nemotron_runtime() -> Path:
+    return Path(os.getenv("NEMOTRON_DIAR_DIR") or DATA_DIR / "nemotron-diar").expanduser().resolve()
+
+
+def _nemotron_paths(runtime: Path) -> tuple[Path, Path]:
+    python = runtime / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    model_dir = runtime / "model"
+    if not python.is_file() or not (model_dir / "config.json").is_file() or not (model_dir / "model.safetensors").is_file():
+        raise FileNotFoundError(f"Nemotron-3 音频分人需要独立环境与模型权重：{python}；{model_dir}")
+    return python, model_dir
+
+
+def _nemotron_worker_env(runtime: Path) -> dict[str, str]:
+    """构造 Nemotron-3 离线推理子进程环境变量。"""
+    return {key: value for key, value in os.environ.items() if key.upper() in _WORKER_ENV_NAMES} | {
+        "HF_HOME": str(runtime / "hf-cache"),
+        "TORCHINDUCTOR_CACHE_DIR": str(runtime / "torch-cache"),
+        "HF_HUB_OFFLINE": "1",
+        "HF_HUB_DISABLE_IMPLICIT_TOKEN": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONNOUSERSITE": "1",
+    }
 
 
 def _cache_file(session: Path) -> Path:
@@ -95,7 +185,7 @@ def _from_payload(data: dict) -> SpeakerTimeline:
 def _read_cached(session: Path, *, allow_legacy: bool = False) -> dict | None:
     try:
         data = json.loads(_cache_file(session).read_text(encoding="utf-8"))
-        if data["version"] == _VERSION or (allow_legacy and data["version"] == 1):
+        if data["version"] == _VERSION or (allow_legacy and data["version"] in (1, 2)):
             return data
     except (OSError, ValueError, KeyError, TypeError):
         pass
@@ -115,15 +205,34 @@ def _file_signature(path: Path) -> tuple[str, int, int] | None:
     return str(path.resolve()), stat.st_size, stat.st_mtime_ns
 
 
-def get_speaker_timeline(vocals: Path, session: Path) -> SpeakerTimeline:
+def get_speaker_timeline(vocals: Path, session: Path, *, mode: object = "campplus") -> SpeakerTimeline:
+    engine = normalize_speaker_diarization_mode(mode, strict=True)
+    if engine == "off":
+        raise ValueError("原声分人模式为 off 时不应调用说话人时间线提取。")
+
     runtime = _runtime()
-    weight = runtime / "campplus_cn_en_common.pt"
     classifier = runtime / "voice-classifier" / "gender_classifier.onnx"
-    vad = Path(os.getenv("SPEAKER_VAD_DIR") or MODEL_CACHE_DIR / "models" / "iic" / _VAD_MODEL)
-    if not weight.is_file() or not (vad / "model.pt").is_file():
-        raise FileNotFoundError(f"音频分人需要本地 CAM++ 权重和 FSMN-VAD：{weight}；{vad}")
-    files = (vocals, weight, vad / "model.pt", classifier, classifier.with_name("config.json"))
-    signature = hashlib.sha256(json.dumps([_file_signature(path) for path in files]).encode()).hexdigest()
+    if engine == "nemotron3":
+        nemotron_dir = _nemotron_runtime()
+        python, model_dir = _nemotron_paths(nemotron_dir)
+        files = (
+            vocals,
+            model_dir / "config.json",
+            model_dir / "processor_config.json",
+            model_dir / "model.safetensors",
+            classifier,
+            classifier.with_name("config.json"),
+        )
+    else:
+        weight = runtime / "campplus_cn_en_common.pt"
+        vad = Path(os.getenv("SPEAKER_VAD_DIR") or MODEL_CACHE_DIR / "models" / "iic" / _VAD_MODEL)
+        if not weight.is_file() or not (vad / "model.pt").is_file():
+            raise FileNotFoundError(f"音频分人需要本地 CAM++ 权重和 FSMN-VAD：{weight}；{vad}")
+        files = (vocals, weight, vad / "model.pt", classifier, classifier.with_name("config.json"))
+
+    signature = hashlib.sha256(
+        json.dumps({"engine": engine, "files": [_file_signature(path) for path in files]}).encode()
+    ).hexdigest()
     cached = _read_cached(session)
     if cached and cached.get("signature") == signature:
         return _from_payload(cached)
@@ -133,17 +242,174 @@ def get_speaker_timeline(vocals: Path, session: Path) -> SpeakerTimeline:
     if rate != _RATE:
         common = gcd(rate, _RATE)
         audio = resample_poly(audio, _RATE // common, rate // common)
-    turns = _infer_turns(audio, weight, vad)
+    duration_ms = round(len(audio) * 1000 / _RATE)
+    if engine == "nemotron3":
+        turns = _infer_turns_nemotron3(vocals, python, model_dir, nemotron_dir, duration_ms)
+    else:
+        turns = _infer_turns(audio, weight, vad)
     voices = _voice_types(audio, turns, classifier)
-    data = {"version": _VERSION, "signature": signature, "turns": [asdict(turn) for turn in turns], "voices": voices}
+    data = {
+        "version": _VERSION,
+        "engine": engine,
+        "signature": signature,
+        "turns": [asdict(turn) for turn in turns],
+        "voices": voices,
+    }
     _save(_cache_file(session), json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"))
     return _from_payload(data)
+
+
+def _turns_from_nemotron_segments(segments: list[dict], duration_ms: int) -> list[SpeakerTurn]:
+    """将 Nemotron-3 输出的毫秒级说话人片段整理为按首现编号的有序发言段。"""
+    normalized: list[tuple[int, int, object]] = []
+    for item in segments:
+        start = max(0, int(round(item["start"])))
+        end = int(round(item["end"]))
+        if duration_ms > 0:
+            end = min(end, duration_ms)
+        if end - start < _NEMOTRON_MIN_SEGMENT_MS:
+            continue
+        normalized.append((start, end, item["speaker"]))
+    if not normalized:
+        return []
+    normalized.sort(key=lambda row: (row[0], row[1]))
+    raw_ids = dict.fromkeys(row[2] for row in normalized)
+    names = {raw_id: f"spk-{index:02d}" for index, raw_id in enumerate(raw_ids, 1)}
+    merged: list[list[object]] = []
+    for start, end, raw_id in normalized:
+        speaker = names[raw_id]
+        # 仅合并相邻且同说话人、间隔不超过 40ms 的帧抖动碎片，不跨越其他说话人或长停顿。
+        if merged and merged[-1][2] == speaker and start - int(merged[-1][1]) <= _NEMOTRON_MERGE_GAP_MS:
+            merged[-1][1] = max(int(merged[-1][1]), end)
+        else:
+            merged.append([start, end, speaker])
+    return [SpeakerTurn(int(start), int(end), str(speaker)) for start, end, speaker in merged if int(end) > int(start)]
+
+
+def _infer_turns_nemotron3(
+    vocals: Path,
+    python: Path,
+    model_dir: Path,
+    runtime: Path,
+    duration_ms: int,
+) -> list[SpeakerTurn]:
+    """通过隔离虚拟环境调用 Nemotron-3-Diarization 离线推理脚本。"""
+    runner = REPO_ROOT / "scripts" / "nemotron_diar_worker.py"
+    if not runner.is_file():
+        raise FileNotFoundError(f"缺少 Nemotron-3 推理脚本：{runner}")
+    with TemporaryDirectory(prefix="nemotron-diar-") as tmp:
+        output_json = Path(tmp) / "segments.json"
+        completed = subprocess.run(
+            [str(python), "-B", "-u", str(runner), str(model_dir), str(vocals), str(output_json)],
+            cwd=runtime,
+            env=_nemotron_worker_env(runtime),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        if completed.returncode != 0 or not output_json.is_file():
+            lines = (completed.stderr or completed.stdout or "").strip().splitlines()
+            reason = lines[-1][:500] if lines else "无错误详情"
+            raise RuntimeError(f"Nemotron-3 分人推理失败（{completed.returncode}）：{reason}")
+        payload = json.loads(output_json.read_text(encoding="utf-8"))
+    return _turns_from_nemotron_segments(payload.get("segments") or [], duration_ms)
+
+
+def _filter_silent_chunks(audio: np.ndarray, chunks: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """剔除 VAD 误检的极低能量静音/底噪切片，避免在聚类阶段生成假说话人。"""
+    if not chunks:
+        return chunks
+    rms_values = np.array(
+        [
+            float(np.sqrt(np.mean(clip * clip))) if clip.size else 0.0
+            for left, right in chunks
+            for clip in (audio[left * 16:right * 16],)
+        ],
+        dtype=np.float32,
+    )
+    ref_rms = float(np.percentile(rms_values, 75))
+    threshold = min(_MIN_CHUNK_RMS, ref_rms * _MIN_CHUNK_RMS_RATIO)
+    kept = [chunk for chunk, rms in zip(chunks, rms_values) if rms >= threshold]
+    return kept or chunks
+
+
+def _cluster_vectors(vectors: np.ndarray) -> np.ndarray:
+    """按切片规模选择谱聚类或固定种子的 UMAP+HDBSCAN，并执行余弦合并。"""
+    from funasr.models.campplus.cluster_backend import ClusterBackend, SpectralCluster
+
+    count = len(vectors)
+    if count >= _UMAP_HDBSCAN_THRESHOLD:
+        import umap.umap_ as umap
+        from sklearn.cluster import HDBSCAN
+
+        backend = ClusterBackend()
+        reduced = umap.UMAP(
+            n_neighbors=20,
+            min_dist=0.0,
+            n_components=min(60, count - 2),
+            metric="cosine",
+            random_state=_UMAP_RANDOM_STATE,
+            n_jobs=1,
+        ).fit_transform(vectors)
+        labels = HDBSCAN(
+            min_samples=10,
+            min_cluster_size=10,
+            allow_single_cluster=True,
+            copy=True,
+        ).fit_predict(reduced)
+        if labels.size and int(labels.max()) >= 1:
+            labels = backend.merge_by_cos(labels, vectors, backend.model_config["merge_thr"])
+        return labels
+    if count >= 20:
+        return ClusterBackend()(vectors)
+    if count >= 9:
+        return SpectralCluster(max_num_spks=min(4, count - 2))(vectors)
+    return np.zeros(count, dtype=int)
+
+
+def _refine_cluster_labels(labels: np.ndarray, vectors: np.ndarray) -> np.ndarray:
+    """降级极小噪点簇，并用原始 CAM++ 声纹回收高置信度的离群切片（-1）。"""
+    refined = np.array([max(-1, int(label)) for label in labels], dtype=int)
+    if len(refined) >= _MIN_CLUSTER_DEMOTE_TOTAL:
+        counts: dict[int, int] = defaultdict(int)
+        for label in refined:
+            if label >= 0:
+                counts[int(label)] += 1
+        if any(cnt >= _MIN_CLUSTER_CHUNKS for cnt in counts.values()):
+            for label, cnt in counts.items():
+                if cnt < _MIN_CLUSTER_CHUNKS:
+                    refined[refined == label] = -1
+
+    known = sorted(label for label in set(int(x) for x in refined) if label >= 0)
+    if not known or not np.any(refined < 0):
+        return refined
+
+    centers = np.stack([vectors[refined == label].mean(axis=0) for label in known])
+    centers /= np.maximum(np.linalg.norm(centers, axis=1, keepdims=True), 1e-8)
+    unit_vectors = vectors / np.maximum(np.linalg.norm(vectors, axis=1, keepdims=True), 1e-8)
+    scores = unit_vectors @ centers.T
+
+    for index in np.flatnonzero(refined < 0):
+        row = scores[index]
+        best_col = int(np.argmax(row))
+        best_sim = float(row[best_col])
+        if best_sim < _RECOVER_MIN_SIMILARITY:
+            continue
+        if len(known) > 1:
+            # 多人场景下要求明显领先其他说话人，避免把串音或短插话错并给邻近人。
+            second_sim = float(np.max(np.delete(row, best_col)))
+            if best_sim - second_sim < _RECOVER_SIMILARITY_MARGIN:
+                continue
+        refined[index] = known[best_col]
+    return refined
 
 
 def _infer_turns(audio: np.ndarray, weights: Path, vad: Path) -> list[SpeakerTurn]:
     import torch
     from funasr import AutoModel
-    from funasr.models.campplus.cluster_backend import ClusterBackend, SpectralCluster
     from funasr.models.campplus.model import CAMPPlus
     from torchaudio.compliance.kaldi import fbank
     from threadpoolctl import threadpool_limits
@@ -161,6 +427,7 @@ def _infer_turns(audio: np.ndarray, weights: Path, vad: Path) -> list[SpeakerTur
             chunks.append((max(start, right - 1500), right))
             if right == end:
                 break
+    chunks = _filter_silent_chunks(audio, chunks)
     if not chunks:
         return []
     embedder = CAMPPlus(feat_dim=80, embedding_size=192)
@@ -178,12 +445,8 @@ def _infer_turns(audio: np.ndarray, weights: Path, vad: Path) -> list[SpeakerTur
             vectors.append(embedder(torch.stack(batch).to(device)).cpu().numpy())
     vectors = np.concatenate(vectors)
     with threadpool_limits(limits=4):
-        if len(chunks) >= 20:
-            labels = ClusterBackend()(vectors)
-        elif len(chunks) >= 9:
-            labels = SpectralCluster(max_num_spks=min(4, len(chunks) - 2))(vectors)
-        else:
-            labels = np.zeros(len(chunks), dtype=int)
+        labels = _cluster_vectors(vectors)
+    labels = _refine_cluster_labels(labels, vectors)
     return _turns_from_clusters(chunks, labels, vectors)
 
 

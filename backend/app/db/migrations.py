@@ -152,7 +152,19 @@ def init_db() -> None:
         if "merge_short_sentences" not in task_columns:
             conn.execute("ALTER TABLE tasks ADD COLUMN merge_short_sentences INTEGER NOT NULL DEFAULT 1")
         if "speaker_diarization" not in task_columns:
-            conn.execute("ALTER TABLE tasks ADD COLUMN speaker_diarization INTEGER NOT NULL DEFAULT 0")
+            conn.execute("ALTER TABLE tasks ADD COLUMN speaker_diarization TEXT NOT NULL DEFAULT 'off'")
+        # 兼容旧版布尔/整型开关（0 -> off, 1 -> campplus, 2 -> nemotron3）迁移为引擎字符串
+        conn.execute(
+            """
+            UPDATE tasks
+            SET speaker_diarization = CASE
+              WHEN speaker_diarization = 1 THEN 'campplus'
+              WHEN speaker_diarization = 2 THEN 'nemotron3'
+              ELSE 'off'
+            END
+            WHERE speaker_diarization IS NULL OR typeof(speaker_diarization) = 'integer'
+            """
+        )
         if "tts_short_ref_window" not in task_columns:
             # 短句参考音频扩窗默认开启，用于稳住短参考句的音色一致性
             conn.execute("ALTER TABLE tasks ADD COLUMN tts_short_ref_window INTEGER NOT NULL DEFAULT 1")

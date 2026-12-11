@@ -46,6 +46,7 @@ import {
   configForStage,
   configFromTask,
   configurableStages,
+  normalizeSpeakerDiarizationMode,
 } from "@/lib/stage-config"
 import { useTaskConfigSchema } from "@/hooks/use-task-config-schema"
 import { useTaskPolling } from "@/hooks/use-task-polling"
@@ -194,7 +195,7 @@ export default function TaskDetailPage({ params }: { params: Promise<{ id: strin
     }
   }
 
-  const indexTtsUsesOneVoice = task?.tts_mode === "indextts25" && !task.speaker_diarization
+  const indexTtsUsesOneVoice = task?.tts_mode === "indextts25" && normalizeSpeakerDiarizationMode(task.speaker_diarization) === "off"
   const canEnableRerunDiarization = indexTtsUsesOneVoice &&
     ["download", "separate", "asr", "asr_fix"].includes(rerunStageTarget ?? "")
 
@@ -204,7 +205,7 @@ export default function TaskDetailPage({ params }: { params: Promise<{ id: strin
     setRerunStageError("")
     try {
       if (canEnableRerunDiarization && enableRerunDiarization) {
-        const updated = await updateTaskConfig(id, { speaker_diarization: true })
+        const updated = await updateTaskConfig(id, { speaker_diarization: "campplus" })
         setTask(updated)
       }
       const next = await rerunStage(id, rerunStageTarget)

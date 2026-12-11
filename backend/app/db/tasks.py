@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ..adapters.ffmpeg import DEFAULT_DUBBING_ENHANCE_MODE, normalize_dubbing_enhance_mode
+from ..adapters.speaker_diarization import DEFAULT_SPEAKER_DIARIZATION_MODE, normalize_speaker_diarization_mode
 from ..config import LOG_DIR
 from ..languages import clean_language, normalize_language_pair
 from ..stages import STAGES
@@ -64,20 +65,21 @@ def create_task(
     translation_glossary: str | None = None,
     translation_terms: str | None = None,
     merge_short_sentences: bool = True,
-    speaker_diarization: bool = False,
+    speaker_diarization: bool | str | int | None = DEFAULT_SPEAKER_DIARIZATION_MODE,
     tts_short_ref_window: bool = True,
     tts_text_normalize: bool = False,
 ) -> str:
     new_id = task_id or str(uuid.uuid4())
     created_at = now_iso()
     enhance_mode = normalize_dubbing_enhance_mode(enhance_dubbing_audio)
+    diarization_mode = normalize_speaker_diarization_mode(speaker_diarization)
     with connect() as conn:
         conn.execute(
             """
             INSERT INTO tasks (id, url, status, current_stage, created_at, asr_language, target_language, add_subtitles, enhance_dubbing_audio, asr_model, translate_mode, validate_translation, tts_mode, translate_provider_id, stop_after_translate, filter_fillers, demucs_model, demucs_shifts, storage_workdir, firefox_profile, translation_glossary, translation_terms, merge_short_sentences, tts_short_ref_window, tts_text_normalize, speaker_diarization, updated_at)
             VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (new_id, url, STAGES[0].name, created_at, asr_language, target_language, int(add_subtitles), enhance_mode, asr_model, translate_mode, int(validate_translation), tts_mode, translate_provider_id, int(stop_after_translate), int(filter_fillers), demucs_model, demucs_shifts, storage_workdir, firefox_profile, translation_glossary, translation_terms, int(merge_short_sentences), int(tts_short_ref_window), int(tts_text_normalize), int(speaker_diarization), now_iso(timespec="microseconds")),
+            (new_id, url, STAGES[0].name, created_at, asr_language, target_language, int(add_subtitles), enhance_mode, asr_model, translate_mode, int(validate_translation), tts_mode, translate_provider_id, int(stop_after_translate), int(filter_fillers), demucs_model, demucs_shifts, storage_workdir, firefox_profile, translation_glossary, translation_terms, int(merge_short_sentences), int(tts_short_ref_window), int(tts_text_normalize), diarization_mode, now_iso(timespec="microseconds")),
         )
         conn.executemany(
             """
@@ -330,6 +332,9 @@ def update_task(task_id: str, **fields: Any) -> None:
     if "enhance_dubbing_audio" in fields:
         fields = dict(fields)
         fields["enhance_dubbing_audio"] = normalize_dubbing_enhance_mode(fields["enhance_dubbing_audio"])
+    if "speaker_diarization" in fields:
+        fields = dict(fields)
+        fields["speaker_diarization"] = normalize_speaker_diarization_mode(fields["speaker_diarization"])
     assignments = ", ".join(f"{key} = ?" for key in fields)
     with connect() as conn:
         conn.execute(f"UPDATE tasks SET {assignments}, updated_at = ? WHERE id = ?",

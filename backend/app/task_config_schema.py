@@ -30,7 +30,7 @@ DEFAULT_TASK_CONFIG: dict[str, Any] = {
     "stop_after_translate": False,
     "filter_fillers": False,
     "merge_short_sentences": True,
-    "speaker_diarization": False,
+    "speaker_diarization": "off",
     "tts_mode": "controllable_clone",
     "tts_short_ref_window": True,
     "tts_text_normalize": False,
@@ -275,14 +275,36 @@ def build_task_config_schema() -> dict[str, Any]:
                     "id": "speaker_diarization",
                     "key": "speaker_diarization",
                     "keys": ["speaker_diarization"],
-                    "type": "boolean",
+                    "type": "select",
                     "scope": "global",
-                    "label": {"zh": "从原声区分说话人", "en": "Identify speakers from source audio"},
-                    "description": {
-                        "zh": "在分句前用本地 CAM++ 标记说话人。合句和参考音频借用限于同一人，IndexTTS 可按人选择固定音色。",
-                        "en": "Runs local CAM++ before sentence splitting to keep joins and reference audio within each speaker and select IndexTTS voices.",
-                    },
-                    "default": False,
+                    "label": {"zh": "原声区分说话人", "en": "Identify speakers from source audio"},
+                    "default": "off",
+                    "options": [
+                        {
+                            "value": "off",
+                            "label": {"zh": "关闭", "en": "Off"},
+                            "description": {
+                                "zh": "不做原声分人，默认按单人处理分句与参考音频。",
+                                "en": "Disable speaker diarization and process sentences as a single speaker.",
+                            },
+                        },
+                        {
+                            "value": "campplus",
+                            "label": {"zh": "CAM++（本地声纹聚类）", "en": "CAM++ (local voiceprint clustering)"},
+                            "description": {
+                                "zh": "在分句前用本地 CAM++ 提取声纹并聚类，不限人数，合句与参考音频限于同一人。",
+                                "en": "Uses local CAM++ embeddings and clustering with unlimited speakers.",
+                            },
+                        },
+                        {
+                            "value": "nemotron3",
+                            "label": {"zh": "Nemotron-3（端到端，最多 8 人）", "en": "Nemotron-3 (end-to-end, up to 8 speakers)"},
+                            "description": {
+                                "zh": "使用 NVIDIA Nemotron-3-Diarization 10ms 帧级端到端分人，无聚类漂移，换人边界与多人插话更准。",
+                                "en": "Uses NVIDIA Nemotron-3-Diarization 10ms end-to-end diarization for accurate turn boundaries and overlap handling.",
+                            },
+                        },
+                    ],
                 },
                 {
                     "id": "merge_short_sentences",

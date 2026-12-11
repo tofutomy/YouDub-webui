@@ -230,18 +230,49 @@ export function MergeShortSentencesCheckbox({ checked, onChange }: FilterFillers
   )
 }
 
-export function SpeakerDiarizationCheckbox({ checked, onChange }: FilterFillersCheckboxProps) {
+/* ── Speaker Diarization Select ── */
+
+interface SpeakerDiarizationSelectProps {
+  id?: string
+  value: string
+  onChange: (value: "off" | "campplus" | "nemotron3") => void
+}
+
+/** 原声说话人区分引擎选择（兜底渲染器，Schema 未加载时使用）。 */
+export function SpeakerDiarizationSelect({
+  id = "speaker-diarization",
+  value,
+  onChange,
+}: SpeakerDiarizationSelectProps) {
   const { t } = useI18n()
+  // 根据当前分人引擎展示对应的适用场景说明
+  const desc =
+    value === "nemotron3"
+      ? t.home.speakerDiarizationNemotron3Desc
+      : value === "campplus"
+        ? t.home.speakerDiarizationCampplusDesc
+        : t.home.speakerDiarizationOffDesc
   return (
-    <label className="flex cursor-pointer items-center gap-2 text-sm">
-      <input
-        type="checkbox"
-        className="size-4 rounded border-gray-300"
-        checked={checked}
-        onChange={(e) => onChange(e.target.checked)}
-      />
-      {t.home.speakerDiarization}
-    </label>
+    <div className="space-y-2">
+      <Label htmlFor={id}>{t.home.speakerDiarization}</Label>
+      <Select
+        value={value}
+        onValueChange={(v) => {
+          const next = v === "campplus" || v === "nemotron3" ? v : "off"
+          onChange(next)
+        }}
+      >
+        <SelectTrigger id={id} className="h-10">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="off">{t.home.speakerDiarizationOff}</SelectItem>
+          <SelectItem value="campplus">{t.home.speakerDiarizationCampplus}</SelectItem>
+          <SelectItem value="nemotron3">{t.home.speakerDiarizationNemotron3}</SelectItem>
+        </SelectContent>
+      </Select>
+      <p className="text-xs text-muted-foreground">{desc}</p>
+    </div>
   )
 }
 

@@ -1,7 +1,7 @@
 "use client"
 
 import type { ReactNode } from "react"
-import type { DubbingEnhanceMode, StageConfig, Task, TaskConfigSchema, TranslateProvider } from "@/lib/api"
+import type { DubbingEnhanceMode, SpeakerDiarizationMode, StageConfig, Task, TaskConfigSchema, TranslateProvider } from "@/lib/api"
 import {
   AsrModelSelect,
   DirectionSelect,
@@ -18,7 +18,7 @@ import {
   EnhanceDubbingAudioSelect,
   FilterFillersCheckbox,
   MergeShortSentencesCheckbox,
-  SpeakerDiarizationCheckbox,
+  SpeakerDiarizationSelect,
 } from "@/components/stage-config-fields"
 import {
   DEFAULT_ASR_LANGUAGE,
@@ -40,6 +40,17 @@ export function normalizeDubbingEnhanceMode(value: unknown): DubbingEnhanceMode 
   return "standard"
 }
 
+/** 将任务或本地缓存中的原声分人字段规整为 off / campplus / nemotron3 引擎模式。 */
+export function normalizeSpeakerDiarizationMode(value: unknown): SpeakerDiarizationMode {
+  if (value === 2 || value === "nemotron3" || value === "nemotron-3" || value === "nemotron" || value === "2") {
+    return "nemotron3"
+  }
+  if (value === true || value === 1 || value === "campplus" || value === "cam++" || value === "true" || value === "1" || value === "on") {
+    return "campplus"
+  }
+  return "off"
+}
+
 export const DEFAULT_STAGE_CONFIG: StageConfig = {
   asr_model: "",
   asr_language: DEFAULT_ASR_LANGUAGE,
@@ -51,7 +62,7 @@ export const DEFAULT_STAGE_CONFIG: StageConfig = {
   stop_after_translate: false,
   filter_fillers: false,
   merge_short_sentences: true,
-  speaker_diarization: false,
+  speaker_diarization: "off",
   tts_mode: "controllable_clone",
   tts_short_ref_window: true,
   tts_text_normalize: false,
@@ -76,7 +87,7 @@ export function configFromTask(task: Task, schema?: TaskConfigSchema | null): St
     stop_after_translate: task.stop_after_translate === 1,
     filter_fillers: task.filter_fillers === 1,
     merge_short_sentences: task.merge_short_sentences !== 0,
-    speaker_diarization: task.speaker_diarization === 1,
+    speaker_diarization: normalizeSpeakerDiarizationMode(task.speaker_diarization),
     tts_mode: task.tts_mode || "controllable_clone",
     tts_short_ref_window: task.tts_short_ref_window !== 0,
     tts_text_normalize: task.tts_text_normalize === 1,
@@ -176,8 +187,8 @@ export const STAGE_FIELDS: Record<string, StageFieldDef[]> = {
     {
       keys: ["speaker_diarization"],
       render: ({ config, onChange }) => (
-        <SpeakerDiarizationCheckbox
-          checked={config.speaker_diarization}
+        <SpeakerDiarizationSelect
+          value={config.speaker_diarization}
           onChange={(v) => onChange({ speaker_diarization: v })}
         />
       ),

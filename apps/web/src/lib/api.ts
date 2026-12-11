@@ -50,6 +50,7 @@ export class ApiError extends Error {
 export type StageStatus = "pending" | "running" | "succeeded" | "failed"
 export type TaskStatus = "queued" | "running" | "succeeded" | "failed"
 export type DubbingEnhanceMode = "off" | "standard" | "strong"
+export type SpeakerDiarizationMode = "off" | "campplus" | "nemotron3"
 
 export type TaskStage = {
   task_id: string
@@ -99,7 +100,7 @@ export type Task = {
   stop_after_translate: number | null
   filter_fillers: number | null
   merge_short_sentences: number | null
-  speaker_diarization: number | null
+  speaker_diarization: SpeakerDiarizationMode | number | null
   demucs_model: string | null
   demucs_shifts: number | null
 }
@@ -162,7 +163,7 @@ export type StageConfig = {
   stop_after_translate: boolean
   filter_fillers: boolean
   merge_short_sentences: boolean
-  speaker_diarization: boolean
+  speaker_diarization: SpeakerDiarizationMode
   demucs_model: string
   demucs_shifts: number
 }

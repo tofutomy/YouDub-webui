@@ -462,15 +462,17 @@ class PipelineRunner:
         before = len(_json.loads(asr_file.read_text(encoding="utf-8"))["result"]["utterances"])
         source = get_source_for_task(task)
         do_filter = bool(task.get("filter_fillers"))
-        speaker_timeline = None
-        if task.get("speaker_diarization"):
-            from .adapters.speaker_diarization import get_speaker_timeline
+        from .adapters.speaker_diarization import get_speaker_timeline, normalize_speaker_diarization_mode
 
+        speaker_timeline = None
+        diarization_mode = normalize_speaker_diarization_mode(task.get("speaker_diarization"))
+        if diarization_mode != "off":
             vocals = _require(self.artifacts.vocals_file, "vocals_file")
-            self.stage_message("asr_fix", "正在从原人声区分说话人")
-            speaker_timeline = get_speaker_timeline(vocals, session)
+            engine_label = "Nemotron-3" if diarization_mode == "nemotron3" else "CAM++"
+            self.stage_message("asr_fix", f"正在用 {engine_label} 从原人声区分说话人")
+            speaker_timeline = get_speaker_timeline(vocals, session, mode=diarization_mode)
             speakers = {turn.speaker for turn in speaker_timeline.turns if turn.speaker is not None}
-            self.stage_message("asr_fix", f"音频分人：{len(speakers)} 人，{len(speaker_timeline.turns)} 个发言段")
+            self.stage_message("asr_fix", f"音频分人（{engine_label}）：{len(speakers)} 人，{len(speaker_timeline.turns)} 个发言段")
         self.artifacts.asr_fixed_file = fix_asr_sentences(
             asr_file, session, language=source.asr_language,
             filter_fillers=do_filter,
@@ -583,10 +585,11 @@ class PipelineRunner:
         vocals_file = _require(self.artifacts.vocals_file, "vocals_file")
         translation_file = _require(self.artifacts.translation_file, "translation_file")
         enhance_dubbing_audio = normalize_dubbing_enhance_mode(task.get("enhance_dubbing_audio"))
+        from .adapters.speaker_diarization import is_speaker_diarization_enabled, read_speaker_timeline
+
         speaker_timeline = None
-        if task.get("speaker_diarization"):
+        if is_speaker_diarization_enabled(task.get("speaker_diarization")):
             from .adapters.openai_translate import restore_translation_speakers
-            from .adapters.speaker_diarization import read_speaker_timeline
 
             speaker_timeline = read_speaker_timeline(session)
             if speaker_timeline is None:
@@ -622,7 +625,9 @@ class PipelineRunner:
                 if worker.is_stop_requested(self.task_id):
                     raise PipelineStopped(STOPPED_MESSAGE)
 
-            per_speaker = bool(task.get("speaker_diarization"))
+            from .adapters.speaker_diarization import is_speaker_diarization_enabled
+
+            per_speaker = is_speaker_diarization_enabled(task.get("speaker_diarization"))
             voice_mode = "按说话人选音色" if per_speaker else "全片使用同一固定音色"
             self.stage_message("tts", f"Using IndexTTS 2.5 (target={source.target_language})，{voice_mode}")
             self.artifacts.tts_dir = generate_indextts(

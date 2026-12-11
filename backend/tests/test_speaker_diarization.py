@@ -7,7 +7,17 @@ import soundfile as sf
 from backend.app.adapters._asr_resegment import apply_speaker_timeline
 from backend.app.adapters.asr_sentence_fixer import fix_asr_sentences
 from backend.app.adapters.audio import split_audio_by_translation
-from backend.app.adapters.speaker_diarization import SpeakerTimeline, SpeakerTurn, _turns_from_clusters
+from backend.app.adapters.speaker_diarization import (
+    SpeakerTimeline,
+    SpeakerTurn,
+    _filter_silent_chunks,
+    _refine_cluster_labels,
+    _turns_from_clusters,
+    _turns_from_nemotron_segments,
+    is_speaker_diarization_enabled,
+    normalize_speaker_diarization_mode,
+    read_speaker_timeline,
+)
 
 
 def _three_word_utterance(texts):
@@ -138,4 +148,108 @@ def test_word_closing_a_phrase_is_kept_when_speaker_change_is_slightly_early():
     assigned = apply_speaker_timeline([row], "en", timeline)
     assert [(part["text"], part["speaker"]) for part in assigned] == [
         ("Good for people.", "spk-01"), ("Okay.", "spk-02"),
+    ]
+
+
+def test_filter_silent_chunks_drops_near_silent_vad_bleed_but_keeps_quiet_speech():
+    # 构造 16kHz 测试人声：第 1 段为极弱底噪，后 3 段为正常人声。
+    audio = np.zeros(16_000 * 4, dtype=np.float32)
+    audio[0:16_000] = 0.001
+    audio[16_000:] = 0.06
+    chunks = [(0, 1000), (1000, 2000), (2000, 3000), (3000, 4000)]
+    assert _filter_silent_chunks(audio, chunks) == [(1000, 2000), (2000, 3000), (3000, 4000)]
+
+    # 整段录音本身整体音量很低时，按相对比例放宽，不能把正常轻声人声全部误删。
+    quiet_audio = np.full(16_000 * 2, 0.004, dtype=np.float32)
+    quiet_chunks = [(0, 1000), (1000, 2000)]
+    assert _filter_silent_chunks(quiet_audio, quiet_chunks) == quiet_chunks
+
+
+def test_refine_cluster_labels_recovers_long_single_speaker_hdbscan_outliers_and_keeps_foreign():
+    # 模拟长单人视频中 HDBSCAN 把连续 4 块（超过 2250ms）正常人声标为 -1，另夹杂 1 块异声。
+    chunks = [(i * 750, i * 750 + 1500) for i in range(7)]
+    labels = np.array([0, -1, -1, -1, -1, -1, 0])
+    vectors = np.array([
+        [1.0, 0.0],
+        [0.95, 0.31],  # cos ≈ 0.95 -> 回收
+        [0.85, 0.52],  # cos ≈ 0.85 -> 回收
+        [0.75, 0.66],  # cos ≈ 0.75 -> 回收
+        [0.80, 0.60],  # cos ≈ 0.80 -> 回收
+        [0.10, 0.99],  # cos ≈ 0.10 -> 保留为 -1（异声/杂音）
+        [1.0, 0.0],
+    ], dtype=np.float32)
+
+    refined = _refine_cluster_labels(labels, vectors)
+    assert refined.tolist() == [0, 0, 0, 0, 0, -1, 0]
+    turns = _turns_from_clusters(chunks, refined, vectors)
+    assert [turn.speaker for turn in turns] == ["spk-01", None, "spk-01"]
+    assert turns[1].candidate is None
+
+
+def test_refine_cluster_labels_requires_margin_for_multi_speaker_and_demotes_single_chunk_noise():
+    # 20 块以上：主说话人 0（16 块）、真实副说话人 1（2 块）、1 块孤立噪点簇 2、1 块模糊 -1。
+    labels = np.array([0] * 16 + [1, 1, 2, -1, -1])
+    vectors = np.array(
+        [[1.0, 0.0, 0.0]] * 16
+        + [[0.0, 1.0, 0.0], [0.0, 1.0, 0.0]]
+        + [[0.0, 0.0, 1.0]]          # 孤立 1 块杂音簇 2 -> 降级为 -1 且不回收
+        + [[0.72, 0.69, 0.0]]        # 两边相似度接近（差值 < 0.12）-> 保持 -1
+        + [[0.96, 0.28, 0.0]],       # 明显接近说话人 0 -> 回收为 0
+        dtype=np.float32,
+    )
+
+    refined = _refine_cluster_labels(labels, vectors)
+    assert refined.tolist() == [0] * 16 + [1, 1, -1, -1, 0]
+
+
+def test_read_speaker_timeline_remains_compatible_with_v1_and_v2_cache(tmp_path):
+    metadata = tmp_path / "metadata"
+    metadata.mkdir()
+    cache = metadata / "speaker_diarization.json"
+    for version in (1, 2):
+        cache.write_text(
+            json.dumps({
+                "version": version,
+                "turns": [{"start": 0, "end": 1000, "speaker": "spk-01"}],
+                "voices": {"spk-01": "male"},
+            }),
+            encoding="utf-8",
+        )
+        timeline = read_speaker_timeline(tmp_path)
+        assert timeline is not None
+        assert len(timeline.turns) == 1
+        assert timeline.turns[0].speaker == "spk-01"
+
+
+def test_normalize_speaker_diarization_mode_handles_legacy_booleans_and_engines():
+    assert normalize_speaker_diarization_mode(None) == "off"
+    assert normalize_speaker_diarization_mode(False) == "off"
+    assert normalize_speaker_diarization_mode(0) == "off"
+    assert normalize_speaker_diarization_mode("off") == "off"
+    assert is_speaker_diarization_enabled("off") is False
+
+    assert normalize_speaker_diarization_mode(True) == "campplus"
+    assert normalize_speaker_diarization_mode(1) == "campplus"
+    assert normalize_speaker_diarization_mode("campplus") == "campplus"
+    assert is_speaker_diarization_enabled("campplus") is True
+
+    assert normalize_speaker_diarization_mode("nemotron3") == "nemotron3"
+    assert normalize_speaker_diarization_mode("Nemotron-3") == "nemotron3"
+    assert normalize_speaker_diarization_mode(2) == "nemotron3"
+    assert is_speaker_diarization_enabled("nemotron3") is True
+
+
+def test_turns_from_nemotron_segments_orders_renumbers_and_merges_tiny_gaps():
+    segments = [
+        {"start": 1000, "end": 2500, "speaker": 3},
+        {"start": 2530, "end": 3400, "speaker": 3},  # 间隔 30ms <= 40ms，合并
+        {"start": 3500, "end": 3530, "speaker": 1},  # 时长 30ms < 50ms，丢弃
+        {"start": 3600, "end": 4800, "speaker": 1},
+        {"start": 5000, "end": 6200, "speaker": 3},
+    ]
+    turns = _turns_from_nemotron_segments(segments, duration_ms=6000)
+    assert turns == [
+        SpeakerTurn(1000, 3400, "spk-01"),
+        SpeakerTurn(3600, 4800, "spk-02"),
+        SpeakerTurn(5000, 6000, "spk-01"),
     ]

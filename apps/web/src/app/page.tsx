@@ -26,6 +26,7 @@ import {
   DEFAULT_STAGE_CONFIG,
   STAGE_FIELDS,
   normalizeDubbingEnhanceMode,
+  normalizeSpeakerDiarizationMode,
 } from "@/lib/stage-config"
 import type { StageConfig } from "@/lib/api"
 import { Badge } from "@/components/ui/badge"
@@ -59,7 +60,6 @@ const BOOLEAN_CONFIG_KEYS: (keyof StageConfig)[] = [
   "stop_after_translate",
   "filter_fillers",
   "merge_short_sentences",
-  "speaker_diarization",
   "tts_short_ref_window",
   "tts_text_normalize",
 ]
@@ -112,6 +112,10 @@ function defaultConfigFromStorage(
     // 兼容旧版 localStorage 中保存的布尔值开关（true -> standard, false -> off）
     if ("enhance_dubbing_audio" in record) {
       next.enhance_dubbing_audio = normalizeDubbingEnhanceMode(record.enhance_dubbing_audio)
+    }
+    // 兼容旧版 localStorage 中保存的原声分人布尔开关（true -> campplus, false -> off）
+    if ("speaker_diarization" in record) {
+      next.speaker_diarization = normalizeSpeakerDiarizationMode(record.speaker_diarization)
     }
     const demucsShifts = record.demucs_shifts
     next.demucs_shifts = typeof demucsShifts === "number" && Number.isFinite(demucsShifts)

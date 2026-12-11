@@ -5,6 +5,7 @@ from typing import Any
 from pydantic import BaseModel, Field, field_validator
 
 from .adapters.ffmpeg import DubbingEnhanceMode, normalize_dubbing_enhance_mode
+from .adapters.speaker_diarization import SpeakerDiarizationMode, normalize_speaker_diarization_mode
 from .glossary import GlossaryId, parse_custom_terms
 
 _CLEAR_ON_NULL = frozenset({"asr_model", "tts_mode", "translate_provider_id", "demucs_model",
@@ -16,7 +17,6 @@ _BOOL_TO_INT = frozenset({
     "stop_after_translate",
     "filter_fillers",
     "merge_short_sentences",
-    "speaker_diarization",
     "tts_short_ref_window",
     "tts_text_normalize",
 })
@@ -39,7 +39,7 @@ class TaskConfig(BaseModel):
     stop_after_translate: bool | None = None
     filter_fillers: bool | None = None
     merge_short_sentences: bool | None = None
-    speaker_diarization: bool | None = None
+    speaker_diarization: SpeakerDiarizationMode | None = None
     demucs_model: str | None = None
     demucs_shifts: int | None = None
 
@@ -50,6 +50,14 @@ class TaskConfig(BaseModel):
         if value is None:
             return None
         return normalize_dubbing_enhance_mode(value, strict=True)
+
+    @field_validator("speaker_diarization", mode="before")
+    @classmethod
+    def validate_speaker_diarization(cls, value: Any) -> SpeakerDiarizationMode | None:
+        # 兼容旧版布尔/整型开关（True/1 -> campplus, False/0 -> off）与新版引擎模式字符串
+        if value is None:
+            return None
+        return normalize_speaker_diarization_mode(value, strict=True)
 
     @field_validator("translation_terms")
     @classmethod
@@ -97,7 +105,7 @@ class TaskConfig(BaseModel):
             stop_after_translate=bool(task.get("stop_after_translate")),
             filter_fillers=bool(task.get("filter_fillers")),
             merge_short_sentences=task.get("merge_short_sentences") != 0,
-            speaker_diarization=bool(task.get("speaker_diarization")),
+            speaker_diarization=normalize_speaker_diarization_mode(task.get("speaker_diarization")),
             demucs_model=task.get("demucs_model"),
             demucs_shifts=task.get("demucs_shifts"),
         )

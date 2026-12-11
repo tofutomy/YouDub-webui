@@ -68,6 +68,12 @@ def test_schema_covers_all_task_config_fields_and_dynamic_options(monkeypatch, t
     assert by_id["enhance_dubbing_audio"]["default"] == "standard"
     enhance_values = [opt["value"] for opt in by_id["enhance_dubbing_audio"]["options"]]
     assert enhance_values == ["off", "standard", "strong"]
+    assert schema["defaults"]["speaker_diarization"] == "off"
+    assert by_id["speaker_diarization"]["scope"] == "global"
+    assert by_id["speaker_diarization"]["type"] == "select"
+    assert by_id["speaker_diarization"]["default"] == "off"
+    diar_values = [opt["value"] for opt in by_id["speaker_diarization"]["options"]]
+    assert diar_values == ["off", "campplus", "nemotron3"]
 
 
 def test_merge_short_sentences_persists_default_and_task_override(monkeypatch, tmp_path):
@@ -145,6 +151,27 @@ def test_validate_task_config_endpoint(monkeypatch, tmp_path):
         json={"enhance_dubbing_audio": "ultra"},
     )
     assert bad_enhance.status_code == 422
+
+    # 原声分人支持新版引擎选择并兼容旧版布尔开关
+    nemotron_ok = client.post(
+        "/api/task-config/validate",
+        json={"speaker_diarization": "nemotron3"},
+    )
+    assert nemotron_ok.status_code == 200
+    assert nemotron_ok.json()["config"]["speaker_diarization"] == "nemotron3"
+
+    legacy_diar_true = client.post(
+        "/api/task-config/validate",
+        json={"speaker_diarization": True},
+    )
+    assert legacy_diar_true.status_code == 200
+    assert legacy_diar_true.json()["config"]["speaker_diarization"] == "campplus"
+
+    bad_diar = client.post(
+        "/api/task-config/validate",
+        json={"speaker_diarization": "unknown_engine"},
+    )
+    assert bad_diar.status_code == 422
 
     bad_terms = client.post(
         "/api/task-config/validate",

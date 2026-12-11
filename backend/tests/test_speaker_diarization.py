@@ -1,9 +1,13 @@
 import json
+import sys
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 import soundfile as sf
 
+from backend.app import pipeline
+from backend.app.adapters import speaker_diarization
 from backend.app.adapters._asr_resegment import apply_speaker_timeline
 from backend.app.adapters.asr_sentence_fixer import fix_asr_sentences
 from backend.app.adapters.audio import split_audio_by_translation
@@ -253,3 +257,80 @@ def test_turns_from_nemotron_segments_orders_renumbers_and_merges_tiny_gaps():
         SpeakerTurn(3600, 4800, "spk-02"),
         SpeakerTurn(5000, 6000, "spk-01"),
     ]
+
+
+@pytest.fixture
+def nemotron_task(tmp_path, monkeypatch):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "nemotron_diar_worker.py").write_text(
+        """
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+runtime, _, output = map(Path, sys.argv[1:])
+if (runtime / "hang").is_file():
+    worker = "import os, sys, time; from pathlib import Path; Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(15)"
+    child = subprocess.Popen([sys.executable, "-c", worker, str(runtime / "child.pid")])
+    (runtime / "worker.pid").write_text(str(os.getpid()))
+    time.sleep(15)
+output.write_text(json.dumps({"segments": [{"start": 100, "end": 900, "speaker": 0}]}))
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(speaker_diarization, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(speaker_diarization, "_runtime", lambda: tmp_path)
+    monkeypatch.setattr(speaker_diarization, "_nemotron_runtime", lambda: tmp_path)
+    monkeypatch.setattr(speaker_diarization, "_nemotron_paths", lambda _: (sys.executable, tmp_path))
+    monkeypatch.setattr(speaker_diarization, "_NEMOTRON_POLL_SECONDS", 0.05)
+    vocals = tmp_path / "vocals.wav"
+    sf.write(vocals, np.zeros(16000), 16000)
+    session = tmp_path / "task"
+    session.mkdir()
+    return vocals, session
+
+
+def test_nemotron_worker_completes_and_saves_timeline(nemotron_task):
+    vocals, session = nemotron_task
+    result = speaker_diarization.get_speaker_timeline(vocals, session, mode="nemotron3")
+    assert result.turns == (SpeakerTurn(100, 900, "spk-01"),)
+    assert read_speaker_timeline(session) == result
+
+
+@pytest.mark.parametrize("stop_requested", [True, False])
+def test_nemotron_stop_and_timeout_end_process_tree(nemotron_task, monkeypatch, stop_requested):
+    psutil = pytest.importorskip("psutil")
+    vocals, session = nemotron_task
+    (vocals.parent / "hang").touch()
+    worker_pid = vocals.parent / "worker.pid"
+    child_pid = vocals.parent / "child.pid"
+    monkeypatch.setattr(speaker_diarization, "_NEMOTRON_MIN_TIMEOUT_SECONDS", 5.0 if stop_requested else 2.0)
+    monkeypatch.setattr(pipeline, "get_source_for_task", lambda _: SimpleNamespace(asr_language="en"))
+    monkeypatch.setattr(
+        pipeline.worker, "is_stop_requested",
+        lambda _: stop_requested and child_pid.is_file() and child_pid.stat().st_size > 0,
+    )
+    runner = pipeline.PipelineRunner("nemotron-test")
+    monkeypatch.setattr(runner, "stage_message", lambda *_: None)
+    runner.artifacts.session = session
+    runner.artifacts.vocals_file = vocals
+    runner.artifacts.asr_file = session / "asr.json"
+    runner.artifacts.asr_file.write_text('{"result":{"utterances":[]}}', encoding="utf-8")
+
+    error_type = pipeline.PipelineStopped if stop_requested else RuntimeError
+    message = pipeline.STOPPED_MESSAGE if stop_requested else "Nemotron-3 分人推理超时"
+    with pytest.raises(error_type, match=message):
+        runner._asr_fix({"speaker_diarization": "nemotron3"})
+
+    for marker in (worker_pid, child_pid):
+        pid = int(marker.read_text(encoding="utf-8"))
+        try:
+            process = psutil.Process(pid)
+            assert process.status() == psutil.STATUS_ZOMBIE
+        except psutil.NoSuchProcess:
+            pass
+    assert read_speaker_timeline(session) is None

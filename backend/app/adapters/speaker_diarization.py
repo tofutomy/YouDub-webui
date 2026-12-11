@@ -5,13 +5,15 @@ import hashlib
 import json
 import logging
 import os
+import signal
 import subprocess
 from collections import defaultdict
 from dataclasses import asdict, dataclass
 from math import gcd
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Literal
+from time import monotonic
+from typing import Callable, Literal
 
 import numpy as np
 import soundfile as sf
@@ -33,6 +35,9 @@ _WORKER_ENV_NAMES = frozenset({
 })
 _NEMOTRON_MERGE_GAP_MS = 40
 _NEMOTRON_MIN_SEGMENT_MS = 50
+_NEMOTRON_MIN_TIMEOUT_SECONDS = 120.0
+_NEMOTRON_POLL_SECONDS = 0.5
+_NEMOTRON_CLEANUP_SECONDS = 5.0
 _RATE = 16_000
 _VERSION = 3
 _VAD_MODEL = "speech_fsmn_vad_zh-cn-16k-common-pytorch"
@@ -205,7 +210,13 @@ def _file_signature(path: Path) -> tuple[str, int, int] | None:
     return str(path.resolve()), stat.st_size, stat.st_mtime_ns
 
 
-def get_speaker_timeline(vocals: Path, session: Path, *, mode: object = "campplus") -> SpeakerTimeline:
+def get_speaker_timeline(
+    vocals: Path,
+    session: Path,
+    *,
+    mode: object = "campplus",
+    check_cancelled: Callable[[], None] | None = None,
+) -> SpeakerTimeline:
     engine = normalize_speaker_diarization_mode(mode, strict=True)
     if engine == "off":
         raise ValueError("原声分人模式为 off 时不应调用说话人时间线提取。")
@@ -213,6 +224,8 @@ def get_speaker_timeline(vocals: Path, session: Path, *, mode: object = "campplu
     runtime = _runtime()
     classifier = runtime / "voice-classifier" / "gender_classifier.onnx"
     if engine == "nemotron3":
+        if check_cancelled is not None:
+            check_cancelled()
         nemotron_dir = _nemotron_runtime()
         python, model_dir = _nemotron_paths(nemotron_dir)
         files = (
@@ -244,7 +257,9 @@ def get_speaker_timeline(vocals: Path, session: Path, *, mode: object = "campplu
         audio = resample_poly(audio, _RATE // common, rate // common)
     duration_ms = round(len(audio) * 1000 / _RATE)
     if engine == "nemotron3":
-        turns = _infer_turns_nemotron3(vocals, python, model_dir, nemotron_dir, duration_ms)
+        turns = _infer_turns_nemotron3(
+            vocals, python, model_dir, nemotron_dir, duration_ms, check_cancelled=check_cancelled,
+        )
     else:
         turns = _infer_turns(audio, weight, vad)
     voices = _voice_types(audio, turns, classifier)
@@ -255,6 +270,8 @@ def get_speaker_timeline(vocals: Path, session: Path, *, mode: object = "campplu
         "turns": [asdict(turn) for turn in turns],
         "voices": voices,
     }
+    if engine == "nemotron3" and check_cancelled is not None:
+        check_cancelled()
     _save(_cache_file(session), json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"))
     return _from_payload(data)
 
@@ -292,30 +309,99 @@ def _infer_turns_nemotron3(
     model_dir: Path,
     runtime: Path,
     duration_ms: int,
+    *,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> list[SpeakerTurn]:
     """通过隔离虚拟环境调用 Nemotron-3-Diarization 离线推理脚本。"""
     runner = REPO_ROOT / "scripts" / "nemotron_diar_worker.py"
     if not runner.is_file():
         raise FileNotFoundError(f"缺少 Nemotron-3 推理脚本：{runner}")
+    if check_cancelled is not None:
+        check_cancelled()
+    # 给模型加载预留时间，长录音按音频时长的一半延长推理限时。
+    timeout = max(_NEMOTRON_MIN_TIMEOUT_SECONDS, duration_ms / 2000)
     with TemporaryDirectory(prefix="nemotron-diar-") as tmp:
         output_json = Path(tmp) / "segments.json"
-        completed = subprocess.run(
-            [str(python), "-B", "-u", str(runner), str(model_dir), str(vocals), str(output_json)],
-            cwd=runtime,
-            env=_nemotron_worker_env(runtime),
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-        )
-        if completed.returncode != 0 or not output_json.is_file():
-            lines = (completed.stderr or completed.stdout or "").strip().splitlines()
+        stdout_file, stderr_file = Path(tmp) / "stdout.log", Path(tmp) / "stderr.log"
+        # 直接落日志，等待和终止时无需等可能被后代进程继承的输出管道关闭。
+        with stdout_file.open("wb") as stdout, stderr_file.open("wb") as stderr:
+            process = subprocess.Popen(
+                [str(python), "-B", "-u", str(runner), str(model_dir), str(vocals), str(output_json)],
+                cwd=runtime,
+                env=_nemotron_worker_env(runtime),
+                stdin=subprocess.DEVNULL,
+                stdout=stdout,
+                stderr=stderr,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                start_new_session=os.name != "nt",
+            )
+            deadline = monotonic() + timeout
+            try:
+                while process.poll() is None:
+                    if check_cancelled is not None:
+                        check_cancelled()
+                    remaining = deadline - monotonic()
+                    if remaining <= 0:
+                        raise RuntimeError(f"Nemotron-3 分人推理超时（{timeout:g} 秒）。")
+                    try:
+                        process.wait(timeout=min(_NEMOTRON_POLL_SECONDS, remaining))
+                    except subprocess.TimeoutExpired:
+                        continue
+                if check_cancelled is not None:
+                    check_cancelled()
+            finally:
+                if process.poll() is None:
+                    _kill_nemotron_process(process)
+        if process.returncode != 0 or not output_json.is_file():
+            detail = stderr_file.read_text(encoding="utf-8", errors="replace").strip()
+            detail = detail or stdout_file.read_text(encoding="utf-8", errors="replace").strip()
+            lines = detail.splitlines()
             reason = lines[-1][:500] if lines else "无错误详情"
-            raise RuntimeError(f"Nemotron-3 分人推理失败（{completed.returncode}）：{reason}")
+            raise RuntimeError(f"Nemotron-3 分人推理失败（{process.returncode}）：{reason}")
         payload = json.loads(output_json.read_text(encoding="utf-8"))
     return _turns_from_nemotron_segments(payload.get("segments") or [], duration_ms)
+
+
+def _kill_nemotron_process(process: subprocess.Popen) -> None:
+    if os.name == "nt":
+        # Windows 的 venv 解释器是启动器，需要一并结束它实际启动的 Python 进程。
+        try:
+            import psutil
+        except ImportError:
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    creationflags=subprocess.CREATE_NO_WINDOW, timeout=_NEMOTRON_CLEANUP_SECONDS,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                logger.warning("无法通过 taskkill 清理 Nemotron-3 进程树：%d", process.pid)
+        else:
+            try:
+                children = psutil.Process(process.pid).children(recursive=True)
+            except psutil.Error:
+                children = []
+            for child in reversed(children):
+                try:
+                    child.kill()
+                except psutil.NoSuchProcess:
+                    pass
+                except psutil.AccessDenied:
+                    logger.warning("无法终止 Nemotron-3 子进程：%d", child.pid)
+            if children:
+                psutil.wait_procs(children, timeout=_NEMOTRON_CLEANUP_SECONDS)
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+    if process.poll() is None:
+        process.kill()
+    try:
+        process.wait(timeout=_NEMOTRON_CLEANUP_SECONDS)
+    except subprocess.TimeoutExpired:
+        logger.warning("Nemotron-3 进程未在清理时限内退出：%d", process.pid)
 
 
 def _filter_silent_chunks(audio: np.ndarray, chunks: list[tuple[int, int]]) -> list[tuple[int, int]]:

@@ -17,6 +17,7 @@ from .connection import ACTIVE_STATUSES, connect, now_iso
 def fail_stale_active_tasks() -> None:
     message = "Backend restarted before the task completed."
     completed_at = now_iso()
+    updated_at = now_iso(timespec="microseconds")
     with connect() as conn:
         active_tasks = conn.execute(
             f"SELECT id, current_stage FROM tasks WHERE status IN ({','.join('?' for _ in ACTIVE_STATUSES)})",
@@ -26,10 +27,10 @@ def fail_stale_active_tasks() -> None:
             conn.execute(
                 """
                 UPDATE tasks
-                SET status = 'failed', error_message = ?, completed_at = ?
+                SET status = 'failed', error_message = ?, completed_at = ?, updated_at = ?
                 WHERE id = ?
                 """,
-                (message, completed_at, task["id"]),
+                (message, completed_at, updated_at, task["id"]),
             )
             if task["current_stage"]:
                 conn.execute(
@@ -73,10 +74,10 @@ def create_task(
     with connect() as conn:
         conn.execute(
             """
-            INSERT INTO tasks (id, url, status, current_stage, created_at, asr_language, target_language, add_subtitles, enhance_dubbing_audio, asr_model, translate_mode, validate_translation, tts_mode, translate_provider_id, stop_after_translate, filter_fillers, demucs_model, demucs_shifts, storage_workdir, firefox_profile, translation_glossary, translation_terms, merge_short_sentences, tts_short_ref_window, tts_text_normalize, speaker_diarization)
-            VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO tasks (id, url, status, current_stage, created_at, asr_language, target_language, add_subtitles, enhance_dubbing_audio, asr_model, translate_mode, validate_translation, tts_mode, translate_provider_id, stop_after_translate, filter_fillers, demucs_model, demucs_shifts, storage_workdir, firefox_profile, translation_glossary, translation_terms, merge_short_sentences, tts_short_ref_window, tts_text_normalize, speaker_diarization, updated_at)
+            VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (new_id, url, STAGES[0].name, created_at, asr_language, target_language, int(add_subtitles), enhance_mode, asr_model, translate_mode, int(validate_translation), tts_mode, translate_provider_id, int(stop_after_translate), int(filter_fillers), demucs_model, demucs_shifts, storage_workdir, firefox_profile, translation_glossary, translation_terms, int(merge_short_sentences), int(tts_short_ref_window), int(tts_text_normalize), int(speaker_diarization)),
+            (new_id, url, STAGES[0].name, created_at, asr_language, target_language, int(add_subtitles), enhance_mode, asr_model, translate_mode, int(validate_translation), tts_mode, translate_provider_id, int(stop_after_translate), int(filter_fillers), demucs_model, demucs_shifts, storage_workdir, firefox_profile, translation_glossary, translation_terms, int(merge_short_sentences), int(tts_short_ref_window), int(tts_text_normalize), int(speaker_diarization), now_iso(timespec="microseconds")),
         )
         conn.executemany(
             """
@@ -115,6 +116,7 @@ def latest_task_id() -> str | None:
 
 _TASK_SORTS = {
     "newest": "created_at DESC, rowid DESC",
+    "updated": "updated_at DESC, created_at DESC, rowid DESC",
     "oldest": "created_at ASC, rowid ASC",
     "longest": "duration_seconds DESC NULLS LAST, created_at DESC, rowid DESC",
     "shortest": "duration_seconds ASC NULLS LAST, created_at DESC, rowid DESC",
@@ -166,7 +168,8 @@ def task_history_page(
         rows = conn.execute(
             "SELECT id, url, title, duration_seconds, status, current_stage, final_video_path, error_message, "
             "history_direction(asr_language, target_language, url) AS direction, "
-            f"created_at, started_at, completed_at FROM tasks{where} ORDER BY {order} LIMIT ? OFFSET ?",
+            "created_at, started_at, completed_at, COALESCE(updated_at, created_at) AS updated_at "
+            f"FROM tasks{where} ORDER BY {order} LIMIT ? OFFSET ?",
             (*params, limit, offset),
         ).fetchall()
     return {"tasks": [dict(row) for row in rows], "total": total, "active_total": active}
@@ -240,10 +243,10 @@ def reset_failed_for_resume(task_id: str) -> None:
             """
             UPDATE tasks
             SET status = 'queued', error_message = NULL, completed_at = NULL,
-                started_at = NULL, stop_requested = 0
+                started_at = NULL, stop_requested = 0, updated_at = ?
             WHERE id = ?
             """,
-            (task_id,),
+            (now_iso(timespec="microseconds"), task_id),
         )
 
 
@@ -270,10 +273,10 @@ def reset_stage_for_rerun(task_id: str, stage_name: str) -> None:
             """
             UPDATE tasks
             SET status = 'queued', error_message = NULL, completed_at = NULL,
-                started_at = NULL, stop_requested = 0, current_stage = ?
+                started_at = NULL, stop_requested = 0, current_stage = ?, updated_at = ?
             WHERE id = ?
             """,
-            (stage_name, task_id),
+            (stage_name, now_iso(timespec="microseconds"), task_id),
         )
 
 
@@ -296,10 +299,10 @@ def reset_single_stage_for_rerun(task_id: str, stage_name: str) -> None:
         conn.execute(
             """
             UPDATE tasks
-            SET status = 'queued', current_stage = ?, stop_requested = 0
+            SET status = 'queued', current_stage = ?, stop_requested = 0, updated_at = ?
             WHERE id = ?
             """,
-            (stage_name, task_id),
+            (stage_name, now_iso(timespec="microseconds"), task_id),
         )
 
 
@@ -328,9 +331,9 @@ def update_task(task_id: str, **fields: Any) -> None:
         fields = dict(fields)
         fields["enhance_dubbing_audio"] = normalize_dubbing_enhance_mode(fields["enhance_dubbing_audio"])
     assignments = ", ".join(f"{key} = ?" for key in fields)
-    values = list(fields.values()) + [task_id]
     with connect() as conn:
-        conn.execute(f"UPDATE tasks SET {assignments} WHERE id = ?", values)
+        conn.execute(f"UPDATE tasks SET {assignments}, updated_at = ? WHERE id = ?",
+                     (*fields.values(), now_iso(timespec="microseconds"), task_id))
 
 
 def update_stage(task_id: str, name: str, **fields: Any) -> None:
@@ -342,7 +345,10 @@ def update_stage(task_id: str, name: str, **fields: Any) -> None:
     assignments = ", ".join(f"{key} = ?" for key in fields)
     values = list(fields.values()) + [task_id, name]
     with connect() as conn:
-        conn.execute(f"UPDATE task_stages SET {assignments} WHERE task_id = ? AND name = ?", values)
+        stage = conn.execute(f"UPDATE task_stages SET {assignments} WHERE task_id = ? AND name = ?", values)
+        if stage.rowcount:
+            conn.execute("UPDATE tasks SET updated_at = ? WHERE id = ?",
+                         (now_iso(timespec="microseconds"), task_id))
 
 
 def log_path(task_id: str) -> Path:

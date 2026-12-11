@@ -12,8 +12,8 @@ from ..config import ensure_runtime_dirs
 ACTIVE_STATUSES = ("queued", "running")
 
 
-def now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+def now_iso(*, timespec: str = "seconds") -> str:
+    return datetime.now(timezone.utc).isoformat(timespec=timespec)
 
 
 def connect() -> sqlite3.Connection:

@@ -337,6 +337,48 @@ def test_task_history_filters_before_pagination(monkeypatch, tmp_path):
         assert body["tasks"][0]["id"] == "second"
 
 
+def test_history_orders_by_latest_task_or_stage_update(monkeypatch, tmp_path):
+    configure_tmp_runtime(monkeypatch, tmp_path)
+    database.create_task("https://example.com/poe/older", task_id="older")
+    database.create_task("https://example.com/poe/newer", task_id="newer")
+    database.create_task("https://example.com/other", task_id="other")
+    # 模拟升级前的任务表，旧任务的阶段活动晚于新任务的创建。
+    with database.connect() as conn:
+        conn.execute("ALTER TABLE tasks DROP COLUMN updated_at")
+        conn.execute("UPDATE tasks SET created_at = ? WHERE id = 'older'", ("2026-01-01T10:00:00+00:00",))
+        conn.execute("UPDATE tasks SET created_at = ? WHERE id = 'newer'", ("2026-01-01T11:00:00+00:00",))
+        conn.execute(
+            "UPDATE task_stages SET completed_at = ? WHERE task_id = 'older' AND name = 'asr'",
+            ("2026-01-01T12:00:00+00:00",),
+        )
+    database.init_db()
+    client = TestClient(main.app)
+
+    def page(offset=0, sort="updated"):
+        response = client.get("/api/tasks", params={"sort": sort, "q": "/poe/", "limit": 1, "offset": offset})
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["total"] == 2
+        return payload["tasks"][0]
+
+    assert page()["id"] == "older"
+    assert page()["updated_at"] == "2026-01-01T12:00:00+00:00"
+    assert page(1)["id"] == "newer"
+    assert page(sort="newest")["id"] == "newer"
+
+    monkeypatch.setattr("backend.app.db.tasks.now_iso", lambda **kwargs: "2026-01-01T13:00:00.000100+00:00")
+    database.update_stage("newer", "asr", progress=42)
+    assert page()["id"] == "newer"
+
+    monkeypatch.setattr("backend.app.db.tasks.now_iso", lambda **kwargs: "2026-01-01T13:00:00.000200+00:00")
+    database.update_task("older", tts_mode="hifi_clone")
+    assert page()["id"] == "older"
+
+    monkeypatch.setattr("backend.app.db.tasks.now_iso", lambda **kwargs: "2026-01-01T13:00:00.000300+00:00")
+    database.reset_stage_for_rerun("newer", "asr")
+    assert page()["id"] == "newer"
+
+
 def test_history_orders_source_duration_and_backfills_existing_tasks(monkeypatch, tmp_path):
     configure_tmp_runtime(monkeypatch, tmp_path)
     client = TestClient(main.app)

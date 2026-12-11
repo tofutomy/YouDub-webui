@@ -131,7 +131,8 @@ def test_cohere_runtime_prefers_cuda_then_vulkan_then_cpu(monkeypatch, tmp_path)
     assert backend == "cpu" and "audiocpp-cuda" not in binary and "audiocpp-vulkan" not in binary
 
 
-def test_cohere_recognize_speech_writes_asr_and_raw(monkeypatch, tmp_path):
+@pytest.mark.parametrize("missing_timing", [False, True])
+def test_cohere_recognize_speech_writes_asr_and_raw(monkeypatch, tmp_path, missing_timing):
     import numpy as np
 
     # 准备假运行时与假权重文件，隔离真实子进程调用。
@@ -158,11 +159,23 @@ def test_cohere_recognize_speech_writes_asr_and_raw(monkeypatch, tmp_path):
             ]),
             encoding="utf-8",
         )
-        return "family=cohere_asr2\ntext_output=2.5k gold.\n"
+        text = "2.5k gold. This sentence has no timing." if missing_timing else "2.5k gold."
+        return f"family=cohere_asr2\ntext_output={text}\n"
 
     monkeypatch.setattr(cohere_asr, "_invoke", fake_invoke)
 
     session = tmp_path / "session"
+    if missing_timing:
+        with pytest.raises(RuntimeError, match="转录与词级时间戳不一致"):
+            cohere_asr.recognize_speech(
+                tmp_path / "vocals.wav", session, language="en", model_id="cohere:transcribe-2.0",
+            )
+        assert not (session / "metadata" / "asr.json").exists()
+        raw = json.loads((session / "metadata" / "asr.raw.cohere.json").read_text(encoding="utf-8"))
+        assert raw["text"] == "2.5k gold. This sentence has no timing."
+        assert raw["timestamps"] == "incomplete"
+        return
+
     output = cohere_asr.recognize_speech(
         tmp_path / "vocals.wav", session, language="en", model_id="cohere:transcribe-2.0",
     )

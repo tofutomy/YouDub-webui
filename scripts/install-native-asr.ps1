@@ -25,10 +25,14 @@ function Download-ReleaseZip($Release, [string]$AssetName, [string]$TargetDir) {
         throw "未找到带有 SHA-256 的安装包 $AssetName。"
     }
     $archive = Join-Path $TargetDir $AssetName
-    curl.exe -fLsS --retry 2 -o $archive $asset.browser_download_url
-    if ($LASTEXITCODE -ne 0) { throw "运行时下载失败 $AssetName。" }
-    if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $asset.digest.Substring(7)) {
-        throw "运行时 SHA-256 校验失败 $AssetName。"
+    $expectedHash = $asset.digest.Substring(7)
+    if (-not (Test-Path -LiteralPath $archive -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expectedHash) {
+        curl.exe -fLsS --retry 2 -o $archive $asset.browser_download_url
+        if ($LASTEXITCODE -ne 0) { throw "运行时下载失败 $AssetName。" }
+        if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expectedHash) {
+            throw "运行时 SHA-256 校验失败 $AssetName。"
+        }
     }
     Expand-Archive -LiteralPath $archive -DestinationPath $TargetDir -Force
 }
@@ -47,14 +51,19 @@ function Install-AudioCpp([ValidateSet('cpu', 'vulkan', 'cuda')][string]$Backend
     }
     $target = Join-Path $models $folder
     $cli = Join-Path $target 'audiocpp_cli.exe'
-    $marker = Join-Path $target $assets[0]
-    # 仅在二进制和当前版本压缩包标记都存在时跳过，否则执行升级解压。
-    if ((Test-Path -LiteralPath $cli) -and (Test-Path -LiteralPath $marker)) { return }
+    $marker = Join-Path $target ".installed-$version"
+    if ((Test-Path -LiteralPath $cli -PathType Leaf) -and
+        (Test-Path -LiteralPath $marker -PathType Leaf)) { return }
     New-Item -ItemType Directory -Force -Path $target | Out-Null
     $release = Invoke-RestMethod "https://api.github.com/repos/0xShug0/audio.cpp/releases/tags/$version"
     foreach ($assetName in $assets) {
         Download-ReleaseZip $release $assetName $target
     }
+    if (-not (Test-Path -LiteralPath $cli -PathType Leaf)) {
+        throw "安装后未找到 audio.cpp 可执行文件 $cli。"
+    }
+    # 包括 CUDA 依赖在内的所有压缩包均已校验并解压。
+    New-Item -ItemType File -Path $marker -Force | Out-Null
 }
 
 if ($Model -in @('All', 'Parakeet')) {

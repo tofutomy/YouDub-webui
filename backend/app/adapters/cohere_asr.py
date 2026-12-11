@@ -194,6 +194,15 @@ def recognize_speech(vocals_file: Path, session: Path, language: str, *, model_i
         words = _sample_words(records, duration_ms)
         utterances = timed_sentences(words, text, language=language or "en")
         raw.update(text=text, words=records, timestamps="native")
+        if text and utterances:
+            timed_text = " ".join(u["text"] for u in utterances)
+            if "".join(timed_text.split()).casefold() != "".join(text.split()).casefold():
+                # 词级对齐只覆盖部分原文时，保留完整转录供排查，阻止下游漏配。
+                raw["timestamps"] = "incomplete"
+                (output.parent / "asr.raw.cohere.json").write_text(
+                    json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8",
+                )
+                raise RuntimeError("Cohere 转录与词级时间戳不一致，详情见 asr.raw.cohere.json。")
         if text and not utterances:
             # 兜底：若模型返回了文本但未产出词级时间戳，按字符占比估算句段边界。
             logger.warning("Cohere ASR 未输出词级时间戳，回退为区间估算。")

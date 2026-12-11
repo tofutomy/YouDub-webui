@@ -453,7 +453,7 @@ export default function Home() {
                     ...SUPPORTED_DIRECTIONS.map((d) => [d, t.home[directionLabelKeys[d]]]),
                   ] },
                   { key: "sort", label: t.home.sortTasks, options: [
-                    ["newest", t.home.newest], ["oldest", t.home.oldest],
+                    ["newest", t.home.newest], ["updated", t.home.recentlyUpdated], ["oldest", t.home.oldest],
                     ["finished", t.home.lastFinished], ["title", t.home.byTitle],
                     ["longest", t.home.longest], ["shortest", t.home.shortest],
                   ] },
@@ -497,9 +497,11 @@ export default function Home() {
                           <span>{item.duration_seconds != null
                             ? `${t.home.videoDuration} ${formatDuration(item.duration_seconds)}`
                             : t.home.unknownDuration}</span>
-                          <span>{filters.sort === "finished" && item.completed_at
-                            ? `${t.task.completed} · ${formatTime(item.completed_at)}`
-                            : formatTime(item.created_at)}</span>
+                          <span>{filters.sort === "updated"
+                            ? `${t.home.updatedAt} · ${formatTime(item.updated_at)}`
+                            : filters.sort === "finished" && item.completed_at
+                              ? `${t.task.completed} · ${formatTime(item.completed_at)}`
+                              : formatTime(item.created_at)}</span>
                           {item.current_stage && item.current_stage !== "done" ? (
                             <span>· {stageLabel(item.current_stage)}</span>
                           ) : null}

@@ -162,6 +162,22 @@ def init_db() -> None:
         stage_columns = {row["name"] for row in conn.execute("PRAGMA table_info(task_stages)").fetchall()}
         if "progress" not in stage_columns:
             conn.execute("ALTER TABLE task_stages ADD COLUMN progress INTEGER")
+        if "updated_at" not in task_columns:
+            conn.execute("ALTER TABLE tasks ADD COLUMN updated_at TEXT")
+            # 旧任务用已记录的最后一次任务或阶段活动作为初始更新时间。
+            conn.execute(
+                """
+                UPDATE tasks SET updated_at = MAX(
+                    created_at,
+                    COALESCE(started_at, created_at),
+                    COALESCE(completed_at, created_at),
+                    COALESCE((
+                        SELECT MAX(COALESCE(completed_at, started_at))
+                        FROM task_stages WHERE task_id = tasks.id
+                    ), created_at)
+                )
+                """
+            )
 
 
 def backfill_task_metadata() -> None:

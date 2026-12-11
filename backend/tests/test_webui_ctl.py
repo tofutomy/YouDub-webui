@@ -340,6 +340,34 @@ def test_stop_services_falls_back_to_process_scan_when_port_pid_is_zero(
     assert killed == [144748]
 
 
+def test_process_scan_checks_root_port_and_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from types import SimpleNamespace
+
+    repo = tmp_path / "youdub"
+    python = repo / ".venv" / "Scripts" / "python.exe"
+    external_repo = tmp_path / "other-checkout"
+
+    def process(pid, cwd, exe, args, parent=None):
+        return SimpleNamespace(
+            pid=pid, info={"pid": pid, "name": "python.exe"}, cmdline=lambda: args,
+            exe=lambda: str(exe), cwd=lambda: str(cwd), parent=lambda: parent,
+        )
+
+    def uvicorn_args(port):
+        return ["python", "-m", "uvicorn", "backend.app.main:app", f"--port={port}"]
+
+    other_port = process(4700, repo, python, uvicorn_args(8001))
+    worker = process(4701, repo, python, ["python", "-c", "from multiprocessing.spawn import spawn_main"], other_port)
+    external = process(4702, external_repo, external_repo / "python.exe", uvicorn_args(8000))
+    target = process(4703, repo, python, uvicorn_args(8000))
+    processes = {proc.pid: proc for proc in (other_port, worker, external, target)}
+    monkeypatch.setattr(webui_ctl, "psutil", SimpleNamespace(
+        Error=OSError, Process=processes.__getitem__, process_iter=lambda attrs: processes.values(),
+    ))
+
+    assert webui_ctl._find_matching_service_root_pids("backend", repo, port=8000) == [target.pid]
+
+
 def test_parse_args_open_override():
     """验证 Start-YouDub-Frontend.cmd 默认附带 --open 时，仍可用 --no-open 覆盖。"""
     args = webui_ctl.parse_args(

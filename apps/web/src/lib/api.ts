@@ -251,6 +251,7 @@ export type TaskSummary = {
   created_at: string
   started_at: string | null
   completed_at: string | null
+  updated_at: string
 }
 
 export function getCurrentTask() {

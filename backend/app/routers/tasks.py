@@ -290,7 +290,7 @@ def list_tasks(
     status: Literal["", "queued", "running", "succeeded", "failed"] = "",
     stage: str = "",
     direction: str = "",
-    sort: Literal["newest", "oldest", "finished", "title", "longest", "shortest"] = "newest",
+    sort: Literal["newest", "updated", "oldest", "finished", "title", "longest", "shortest"] = "newest",
 ) -> dict[str, Any]:
     if direction and direction not in SUPPORTED_DIRECTION_SET:
         raise HTTPException(status_code=422, detail="Unsupported translation direction")

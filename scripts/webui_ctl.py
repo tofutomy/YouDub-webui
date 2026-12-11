@@ -369,6 +369,8 @@ def _process_matches_service(
     pid: int,
     service: str,
     repo_root: Path = REPO_ROOT,
+    *,
+    require_repo: bool = False,
 ) -> bool:
     """判断指定 PID 是否属于当前仓库的 YouDub 后端或前端进程。"""
     if psutil is None:
@@ -393,6 +395,9 @@ def _process_matches_service(
         or (bool(exe) and exe.startswith(root_norm + os.sep))
         or (root_norm in cmdline_norm)
     )
+
+    if require_repo and not in_repo:
+        return False
 
     if service == "backend":
         if "backend.app.main:app" in cmdline:
@@ -460,7 +465,7 @@ def _cmdline_port(cmdline: list[str]) -> int | None:
                 return int(cmdline[idx + 1])
             except ValueError:
                 return None
-        if token.startswith("--port="):
+        if token.startswith(("--port=", "-p=")):
             try:
                 return int(token.split("=", 1)[1])
             except ValueError:
@@ -479,22 +484,29 @@ def _find_matching_service_root_pids(
         return []
     name_prefixes = ("python",) if service == "backend" else ("node", "npm")
     roots: list[int] = []
+    checked_roots: set[int] = set()
     for proc in psutil.process_iter(["pid", "name"]):
         try:
             pid = int(proc.info["pid"])
             name = (proc.info.get("name") or "").lower()
             if pid <= 4 or pid == os.getpid() or not name.startswith(name_prefixes):
                 continue
-            cmdline = proc.cmdline()
         except (psutil.Error, OSError, ValueError, TypeError):
             continue
-        cmd_port = _cmdline_port(cmdline)
-        if cmd_port is not None and cmd_port != port:
+        if not _process_matches_service(pid, service, repo_root, require_repo=True):
             continue
-        if not _process_matches_service(pid, service, repo_root):
+        root_pid = _find_service_root_pid(pid, service, repo_root)
+        if root_pid is None or root_pid in checked_roots:
             continue
-        root_pid = _find_service_root_pid(pid, service, repo_root) or pid
-        if root_pid not in roots:
+        checked_roots.add(root_pid)
+        if not _process_matches_service(root_pid, service, repo_root, require_repo=True):
+            continue
+        try:
+            cmd_port = _cmdline_port(psutil.Process(root_pid).cmdline())
+        except (psutil.Error, OSError):
+            continue
+        # 派生进程常省略端口参数，只有服务根进程能证明归属。
+        if cmd_port == port:
             roots.append(root_pid)
     return roots
 

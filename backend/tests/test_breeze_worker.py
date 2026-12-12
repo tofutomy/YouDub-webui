@@ -1,9 +1,11 @@
+import json
 import os
 import subprocess
 import sys
 from unittest.mock import Mock
 
 import pytest
+import soundfile as sf
 
 from backend.app.adapters import breeze_tts
 from scripts.breeze_tts_worker import INSTRUCTIONS, _select_emotion
@@ -57,3 +59,43 @@ def test_completed_sentence_extends_timeout(tmp_path, monkeypatch):
     process.wait.side_effect = advance
     breeze_tts._run_worker(sys.executable, "worker", manifest, "tts", tmp_path, [], None, None)
     process.terminate.assert_not_called()
+
+
+
+def test_sentence_reference_uses_own_clip_without_emotion_model(tmp_path, monkeypatch):
+    runtime = tmp_path / "runtime"
+    monkeypatch.setenv("BREEZE_TTS_RUNTIME_DIR", str(runtime))
+    for name in ("source/breeze_infer/runtime.py", "source/breeze_infer/templates.py",
+                 "model/config.json", "model/model.safetensors.index.json",
+                 "model/audio_tokenizer/model.safetensors"):
+        path = runtime / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"weight_map": {}}', encoding="utf-8")
+    rows = [{"src": "First line.", "dst": "第一句。", "speaker": "spk-01"},
+            {"src": "Second line.", "dst": "第二句。", "speaker": "spk-01"},
+            {"src": "Third line.", "dst": "第三句。", "speaker": "spk-02"}]
+    translation = tmp_path / "translation.zh.json"
+    translation.write_text(json.dumps({"translation": rows}), encoding="utf-8")
+    audio = [tmp_path / f"{index:04d}.wav" for index in range(1, len(rows) + 1)]
+    for path in audio:
+        sf.write(path, [0.1] * 1600, 16000)
+
+    def worker(python, runner, manifest, phase, runtime, expected, progress, cancel):
+        assert phase == "tts"
+        request = json.loads(manifest.read_text(encoding="utf-8"))
+        assert not request["use_emotion_labels"]
+        assert "emotion_model" not in request
+        assert [job["speaker"] for job in request["jobs"]] == list(map(str, audio))
+        assert [job["reference_text"] for job in request["jobs"]] == [row["src"] for row in rows]
+        for path in expected:
+            sf.write(path, [0.1] * 1600, 16000)
+
+    run_worker = Mock(side_effect=worker)
+    monkeypatch.setattr(breeze_tts, "_run_worker", run_worker)
+    mode = breeze_tts.BREEZE_SENTENCE_MODE
+    output = breeze_tts.generate_tts(translation, tmp_path, tmp_path, target_language="zh", mode=mode)
+    assert breeze_tts.generate_tts(translation, tmp_path, tmp_path, target_language="zh", mode=mode) == output
+    run_worker.assert_called_once()
+    assert breeze_tts.get_breeze_output_dir(tmp_path, mode=mode) == output
+    with pytest.raises(ValueError, match="配音模式已更改"):
+        breeze_tts.get_breeze_output_dir(tmp_path)

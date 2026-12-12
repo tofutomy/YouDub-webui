@@ -55,7 +55,8 @@ def test_schema_covers_all_task_config_fields_and_dynamic_options(monkeypatch, t
     assert by_id["separate_mode"]["scope"] == "global"
     assert by_id["tts_mode"]["scope"] == "global"
     tts_values = {opt["value"] for opt in by_id["tts_mode"]["options"]}
-    assert {"controllable_clone", "hifi_clone", "qwen3_xvec", "qwen3_icl", "indextts25"}.issubset(tts_values)
+    assert {"controllable_clone", "hifi_clone", "qwen3_xvec", "qwen3_icl", "indextts25",
+            "breeze_voice_direction", "breeze_sentence_reference"}.issubset(tts_values)
     assert schema["defaults"]["tts_short_ref_window"] is True
     assert by_id["tts_short_ref_window"]["scope"] == "global"
     assert by_id["tts_short_ref_window"]["default"] is True

@@ -1,4 +1,4 @@
-"""Breeze Voice Direction 及按配音分句缓存的原声情绪分析。"""
+"""Breeze Voice Direction 配音及可选的原声情绪分析。"""
 from __future__ import annotations
 
 import hashlib
@@ -18,6 +18,7 @@ from .indextts import _file_stamp, _offline_env, _ready_audio
 from .youtube_assets import _save
 
 BREEZE_TTS_MODE = "breeze_voice_direction"
+BREEZE_SENTENCE_MODE = "breeze_sentence_reference"
 _WORKER_IDLE_SECONDS = 600
 _RUN_NAME = re.compile(r"breeze-[0-9a-f]{20}")
 _PERCENT = re.compile(r"(?<![A-Za-z0-9_.])([0-9]+)(?:\.([0-9]+))?[ \t]*[%％]")
@@ -49,39 +50,50 @@ def _percent_to_speech(match: re.Match) -> str:
     return "百分之" + spoken
 
 
-def get_breeze_output_dir(session: Path) -> Path:
+def is_breeze_mode(mode: str | None) -> bool:
+    return mode in (BREEZE_TTS_MODE, BREEZE_SENTENCE_MODE)
+
+
+def get_breeze_output_dir(session: Path, *, mode: str = BREEZE_TTS_MODE) -> Path:
     result = session / "metadata" / "tts.breeze.json"
     try:
-        name = json.loads(result.read_text(encoding="utf-8"))["directory"]
+        metadata = json.loads(result.read_text(encoding="utf-8"))
+        name = metadata["directory"]
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise FileNotFoundError("缺少 Breeze 配音结果，请重跑语音合成阶段。") from exc
     if not isinstance(name, str) or not _RUN_NAME.fullmatch(name):
         raise ValueError("Breeze 配音目录无效，请重跑语音合成阶段。")
+    if metadata.get("mode", BREEZE_TTS_MODE) != mode:
+        raise ValueError("Breeze 配音模式已更改，请重跑语音合成阶段。")
     return session / "segments" / "tts" / name
 
 
 def generate_tts(
     translation_file: Path, vocals_dir: Path, session: Path, *, target_language: str,
-    text_normalize: bool = False, speaker_diarization: bool = False,
+    text_normalize: bool = False, speaker_diarization: bool = False, mode: str = BREEZE_TTS_MODE,
     progress_callback: Callable[[int, str], None] | None = None,
     check_cancelled: Callable[[], None] | None = None,
 ) -> Path:
     if not target_language.lower().startswith("zh"):
         raise ValueError("当前 Breeze Voice Direction 模式用于中文配音。")
+    use_emotion_labels = mode == BREEZE_TTS_MODE
     runtime = Path(os.getenv("BREEZE_TTS_RUNTIME_DIR") or DATA_DIR / "breeze-tts2").expanduser().resolve()
     source, model, emotion_model = runtime / "source", runtime / "model", runtime / "emotion2vec-plus-base"
     python = os.getenv("BREEZE_TTS_PYTHON") or sys.executable
     files = (source / "breeze_infer" / "runtime.py", source / "breeze_infer" / "templates.py",
              model / "config.json", model / "model.safetensors.index.json",
-             model / "audio_tokenizer" / "model.safetensors", emotion_model / "model.pt",
-             emotion_model / "config.yaml", emotion_model / "configuration.json", emotion_model / "tokens.txt")
+             model / "audio_tokenizer" / "model.safetensors")
+    if use_emotion_labels:
+        files += tuple(emotion_model / name for name in ("model.pt", "config.yaml", "configuration.json", "tokens.txt"))
     if missing := next((file for file in files if not file.is_file()), None):
         raise FileNotFoundError(f"Breeze 运行文件缺失：{missing}")
     shards = json.loads(files[3].read_text(encoding="utf-8"))["weight_map"]
     files += tuple(model / name for name in sorted(set(shards.values())))
 
     items = json.loads(translation_file.read_text(encoding="utf-8"))["translation"]
-    profiles = source_voice_references(items, vocals_dir, per_speaker=speaker_diarization, require_transcript=True)
+    profiles = {}
+    if use_emotion_labels:
+        profiles = source_voice_references(items, vocals_dir, per_speaker=speaker_diarization, require_transcript=True)
     jobs, audio_paths = [], set()
     for index, row in enumerate(items, 1):
         text = prepare_tts_text(row.get("dst") or row.get("zh") or "",
@@ -93,38 +105,49 @@ def generate_tts(
             original = vocals_dir / f"{index:04d}.wav"
             if not _ready_audio(original):
                 raise ValueError(f"第 {index} 句缺少可用的原声切片。")
-            if index not in profiles:
-                raise ValueError(f"第 {index} 句的说话人缺少带原文转写的可用音色参考。")
-            reference, transcript = profiles[index]
-            audio_paths.update((reference, original))
-            job.update(speaker=str(reference), reference_text=transcript, emotion_audio=str(original))
+            if use_emotion_labels:
+                if index not in profiles:
+                    raise ValueError(f"第 {index} 句的说话人缺少带原文转写的可用音色参考。")
+                reference, transcript = profiles[index]
+                job["emotion_audio"] = str(original)
+                audio_paths.add(original)
+            else:
+                reference, transcript = original, str(row.get("src") or "").strip()
+                if not transcript:
+                    raise ValueError(f"第 {index} 句缺少与当句原声对应的原文转写。")
+            audio_paths.add(reference)
+            job.update(speaker=str(reference), reference_text=transcript)
         jobs.append(job)
 
     runner = REPO_ROOT / "scripts" / "breeze_tts_worker.py"
     stamps = [_file_stamp(file) for file in (*files, runner, *sorted(audio_paths))]
-    signature = (jobs, stamps, _file_stamp(translation_file))
+    signature = (mode, jobs, stamps, _file_stamp(translation_file))
     digest = hashlib.sha256(json.dumps(signature, ensure_ascii=False).encode("utf-8")).hexdigest()[:20]
     output_dir = session / "segments" / "tts" / f"breeze-{digest}"
     output_dir.mkdir(parents=True, exist_ok=True)
     for job in jobs:
         job["output"] = str(output_dir / f"{job['index']:04d}.wav")
     expected = [Path(job["output"]) for job in jobs]
-    if not (output_dir / "emotions.json").is_file() or not all(map(_ready_audio, expected)):
+    emotion_report = output_dir / "emotions.json"
+    needs_emotions = use_emotion_labels and not emotion_report.is_file()
+    if needs_emotions or not all(map(_ready_audio, expected)):
         manifest = output_dir / "request.json"
-        request = {"source": str(source), "model": str(model), "emotion_model": str(emotion_model), "jobs": jobs}
+        request = {"source": str(source), "model": str(model), "use_emotion_labels": use_emotion_labels, "jobs": jobs}
+        if use_emotion_labels:
+            request["emotion_model"] = str(emotion_model)
         _save(manifest, json.dumps(request, ensure_ascii=False).encode("utf-8"))
         try:
             # 分开启动进程，避免 FunASR 与 Transformers 对 PyTorch 运行时的初始化互相干扰。
-            if not (output_dir / "emotions.json").is_file():
+            if needs_emotions:
                 _run_worker(python, runner, manifest, "emotion", runtime, [], progress_callback, check_cancelled)
             if not all(map(_ready_audio, expected)):
                 _run_worker(python, runner, manifest, "tts", runtime, expected, progress_callback, check_cancelled)
         finally:
             manifest.with_suffix(".progress").unlink(missing_ok=True)
             manifest.unlink(missing_ok=True)
-    if not (output_dir / "emotions.json").is_file() or not all(map(_ready_audio, expected)):
+    if (use_emotion_labels and not emotion_report.is_file()) or not all(map(_ready_audio, expected)):
         raise RuntimeError(f"Breeze 合成结果不完整：{output_dir}")
-    result = {"directory": output_dir.name,
+    result = {"directory": output_dir.name, "mode": mode,
               "references": {str(job["index"]): Path(job["speaker"]).name for job in jobs if job["text"]}}
     _save(session / "metadata" / "tts.breeze.json", json.dumps(result).encode("utf-8"))
     return output_dir

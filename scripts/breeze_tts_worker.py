@@ -1,4 +1,4 @@
-"""离线给原句判定情绪，随后使用 Breeze Voice Direction 合成配音。"""
+"""使用 Breeze Voice Direction 合成配音，支持单独识别原句情绪。"""
 from __future__ import annotations
 
 import json
@@ -15,6 +15,8 @@ INSTRUCTIONS = {
     "surprised": "请用惊讶的语气说这句话。",
     "neutral": "请用中性的语气说这句话。",
 }
+MANDARIN_INSTRUCTION = "用自然、清晰的标准普通话说。"
+SENTENCE_MANDARIN_INSTRUCTION = MANDARIN_INSTRUCTION + "请按母语普通话的发音和声调朗读，保持原句的语气变化。"
 
 
 def _select_emotion(scores: dict[str, float]) -> dict:
@@ -66,7 +68,9 @@ def main(manifest: Path, phase: str) -> None:
     import numpy as np
     import soundfile as sf
 
-    emotions = json.loads(report.read_text(encoding="utf-8"))
+    emotions = None
+    if request.get("use_emotion_labels", True):
+        emotions = json.loads(report.read_text(encoding="utf-8"))
 
     sys.path.insert(0, request["source"])
     from breeze_infer.runtime import load_runtime, resolve_device, set_all_seeds, update_generation_config_for_breeze
@@ -99,8 +103,11 @@ def main(manifest: Path, phase: str) -> None:
                     config = FastStreamingConfig(max_new_tokens=750, max_seq_len=2048, fast_all=False,
                                                  repetition_penalty=1.1)
                     runtime = FastBreezeStreamingRuntime(model, codec, config, tokenizer=tokenizer)
+                instruction = SENTENCE_MANDARIN_INSTRUCTION
+                if emotions is not None:
+                    instruction = INSTRUCTIONS[emotions[str(index)]["label"]] + MANDARIN_INSTRUCTION
                 item = {"id": str(index), "text": text, "speaker": "S0", "ref_audio_path": job["speaker"],
-                        "ref_text": job["reference_text"], "instruction": INSTRUCTIONS[emotions[str(index)]["label"]]}
+                        "ref_text": job["reference_text"], "instruction": instruction}
                 set_all_seeds(index)
                 inputs = prepare_inputs(tokenizer, codec, model, [item], get_template(select_template_name(item)),
                                         guidance_scale=4.0, guidance_scale_ref=None, guidance_scale_ins=None)

@@ -299,12 +299,12 @@ class PipelineRunner:
                     dubbing_segment_dir(session, translation, "vocals"), "vocals_dir",
                 )
             else:
-                from .adapters.breeze_tts import BREEZE_TTS_MODE, get_breeze_output_dir
+                from .adapters.breeze_tts import get_breeze_output_dir, is_breeze_mode
                 from .adapters.indextts import get_indextts_output_dir, is_indextts_mode
 
                 mode = task.get("tts_mode")
-                if mode == BREEZE_TTS_MODE:
-                    directory = get_breeze_output_dir(session)
+                if is_breeze_mode(mode):
+                    directory = get_breeze_output_dir(session, mode=mode)
                 elif is_indextts_mode(mode):
                     directory = get_indextts_output_dir(session)
                 else:
@@ -651,7 +651,7 @@ class PipelineRunner:
         self.stage_message("split_audio", f"Created vocal reference segments{polish_tag}")
 
     def _tts(self, task: dict) -> None:
-        from .adapters.breeze_tts import BREEZE_TTS_MODE
+        from .adapters.breeze_tts import BREEZE_SENTENCE_MODE, BREEZE_TTS_MODE, is_breeze_mode
         from .adapters.indextts import INDEXTTS_SOURCE_MODE, is_indextts_mode
         from .adapters.qwen3_tts import is_qwen3_tts_mode
 
@@ -673,13 +673,15 @@ class PipelineRunner:
             items = json.loads(translation_file.read_text(encoding="utf-8"))["translation"]
             if any(not str(row.get("speaker", "")).startswith(("spk-", "unknown-")) for row in items):
                 raise ValueError("原视频音色模式需要原声分人结果，请从句子划分阶段重跑。")
-        if tts_mode == BREEZE_TTS_MODE:
+        if is_breeze_mode(tts_mode):
             from .adapters.breeze_tts import generate_tts as generate_breeze
 
-            self.stage_message("tts", "使用 Breeze TTS 2：固定原声音色，逐句识别情绪")
+            voice_mode = ("逐句原声 + 标准普通话" if tts_mode == BREEZE_SENTENCE_MODE
+                          else "固定原声音色，逐句识别情绪")
+            self.stage_message("tts", f"使用 Breeze TTS 2：{voice_mode}")
             self.artifacts.tts_dir = generate_breeze(
                 translation_file, vocals_dir, session, target_language=source.target_language,
-                speaker_diarization=per_speaker, text_normalize=text_normalize,
+                speaker_diarization=per_speaker, text_normalize=text_normalize, mode=tts_mode,
                 progress_callback=lambda progress, message: self.stage_progress("tts", progress, message),
                 check_cancelled=check_cancelled,
             )

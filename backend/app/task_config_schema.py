@@ -389,6 +389,14 @@ def build_task_config_schema() -> dict[str, Any]:
                                 "en": "Uses a fixed source voice and transcript per speaker with automatic line emotion for Chinese dubbing. Local weights and outputs are licensed for research and noncommercial use.",
                             },
                         },
+                        {
+                            "value": "breeze_sentence_reference",
+                            "label": {"zh": "Breeze TTS 2 逐句原声 + 标准普通话", "en": "Breeze TTS 2 per-line source + standard Mandarin"},
+                            "description": {
+                                "zh": "每句用自己的原声和原文作参考，仅添加标准普通话提示词。用于中文配音，本地权重及产出限研究和非商用。",
+                                "en": "Uses each line’s own source audio and transcript with a standard Mandarin prompt. Local weights and outputs are limited to research and noncommercial use.",
+                            },
+                        },
                     ],
                 },
                 {

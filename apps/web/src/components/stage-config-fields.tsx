@@ -300,7 +300,9 @@ export function TtsModeSelect({ id = "tts-mode", value, onChange }: TtsModeSelec
               ? t.home.ttsModeIndexTtsSourceDesc
               : value === "breeze_voice_direction"
                 ? t.home.ttsModeBreezeDesc
-                : t.home.ttsModeControllableDesc
+                : value === "breeze_sentence_reference"
+                  ? t.home.ttsModeBreezeSentenceDesc
+                  : t.home.ttsModeControllableDesc
   return (
     <div className="space-y-2">
       <Label htmlFor={id}>{t.home.ttsModeLabel}</Label>
@@ -316,6 +318,7 @@ export function TtsModeSelect({ id = "tts-mode", value, onChange }: TtsModeSelec
           <SelectItem value="indextts25">{t.home.ttsModeIndexTts}</SelectItem>
           <SelectItem value="indextts25_source">{t.home.ttsModeIndexTtsSource}</SelectItem>
           <SelectItem value="breeze_voice_direction">{t.home.ttsModeBreeze}</SelectItem>
+          <SelectItem value="breeze_sentence_reference">{t.home.ttsModeBreezeSentence}</SelectItem>
         </SelectContent>
       </Select>
       <p className="text-xs text-muted-foreground">{desc}</p>

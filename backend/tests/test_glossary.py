@@ -127,3 +127,37 @@ def test_expanded_glossary_finds_terms_beyond_initial_prompt(tmp_path, monkeypat
     ):
         translate_asr(asr, tmp_path, settings, source)
     assert found
+
+
+def test_unranked_support_gems(tmp_path, monkeypatch):
+    from backend.app import glossary
+
+    monkeypatch.setattr(glossary, "GLOSSARY_DIR", tmp_path)
+    path = tmp_path / "poe2.json"
+    terms = {
+        "Second Wind I": "助力之风 I", "Second Wind II": "助力之风 II",
+        "Speed I": "速度Ⅰ", "Speed II": "速度Ⅱ",
+        "Mixed I": "甲 I", "Mixed II": "乙 II",
+        "Wrong I": "甲 I", "Wrong II": "甲 I",
+        "Single I": "单独 I", "Floor 1": "层1", "Floor 2": "层2",
+        "Old I": "旧 I", "Old II": "旧 II", "Old": "已有",
+        "Other I": "其他 I", "Other II": "其他 II",
+    }
+    pack = {"terms": terms, "aliases": {"Other": "Old"}}
+    path.write_text(json.dumps(pack), encoding="utf-8")
+    game = glossary.Glossary("poe2", "")
+    assert game.term("second wind") == ("Second Wind", "助力之风")
+    assert game.term("Speed") == ("Speed", "速度")
+    assert game.term("Old") == game.term("Other") == ("Old", "已有")
+    for name in ("Mixed", "Wrong", "Single", "Floor"):
+        assert game.term(name) is None
+    assert game.matching_terms("Second Wind II") == [("Second Wind II", "助力之风 II")]
+    assert "Second Wind =>" not in game.prompt(["Second Wind II"])
+    assert "Second Wind => 助力之风" in game.prompt(["Second Wind II and Second Wind"])
+    custom = glossary.Glossary("poe2", "Second Wind => 自定义")
+    assert custom.matching_terms("Second Wind on our Shroud") == [("Second Wind", "自定义")]
+
+    # 更新后如果新等级出现译名冲突，缓存中的简称也要失效。
+    terms["Second Wind III"] = "另一译名 III"
+    path.write_text(json.dumps(pack), encoding="utf-8")
+    assert glossary.Glossary("poe2", "").term("Second Wind") is None

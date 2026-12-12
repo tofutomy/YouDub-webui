@@ -145,8 +145,41 @@ def _phrase_pattern(phrase: str, effect: bool):
     return re.compile(leading + body + trailing)
 
 
+# 纯数字还可能是楼层、功能键等编号，只推导罗马数字等级。
+_RANK = r"(?:VIII|VII|VI|IV|IX|III|II|I|V|X)"
+_LABEL_RANK = re.compile(r"(?<![A-Za-z0-9])[IVXⅠ-Ⅹ]+$")
+_RANKED_NAME = re.compile(rf"(.+) ({_RANK})")
+_FOLLOWING_RANK = re.compile(rf" {_RANK}\b", re.IGNORECASE)
+
+
+def _unranked_names(named, aliases):
+    """仅从多个等级一致的双语词条推导口播简称，不覆盖已有名称或别名。"""
+    groups = defaultdict(dict)
+    for source, target in named.values():
+        match = _RANKED_NAME.fullmatch(unicodedata.normalize("NFKC", source))
+        if not match:
+            continue
+        base, rank = match.groups()
+        key = _normalize(base)
+        if key in named or key in aliases:
+            continue
+        # 兼容“助力之风 II”“狂舞修行II”和全角罗马数字，拒绝错级和无后缀译名。
+        suffix = _LABEL_RANK.search(target)
+        label = ""
+        if suffix and unicodedata.normalize("NFKC", suffix.group()) == rank:
+            label = target[:suffix.start()].rstrip()
+        groups[key][rank] = (base, label)
+    result = {}
+    for key, levels in groups.items():
+        labels = {label for _, label in levels.values()}
+        if len(levels) >= 2 and len(labels) == 1 and "" not in labels:
+            result[key] = next(iter(levels.values()))
+    return result
+
+
 class _WordIndex:
-    def __init__(self, values: Mapping[str, tuple[str, str]], *, effect: bool = False):
+    def __init__(self, values: Mapping[str, tuple[str, str]], *, effect: bool = False, inferred=()):
+        self.inferred = frozenset(inferred)
         self.effect = effect
         by_word = defaultdict(list)
         frequency = Counter(word for text in values for word in set(_WORD.findall(text)))
@@ -159,7 +192,16 @@ class _WordIndex:
 
     def search(self, sample: str, words: set[str]):
         entries = (entry for word in words for entry in self.by_word.get(word, ()))
-        matches = [(key, pair) for key, pair in entries if _phrase_pattern(key, self.effect).search(sample)]
+        matches = []
+        for key, pair in entries:
+            pattern = _phrase_pattern(key, self.effect)
+            # 同一句可同时提到简称和完整等级，只有完整名称时不重复给出简称。
+            if key in self.inferred:
+                if not any(not _FOLLOWING_RANK.match(sample, m.end()) for m in pattern.finditer(sample)):
+                    continue
+            elif not pattern.search(sample):
+                continue
+            matches.append((key, pair))
         return sorted(matches, key=lambda entry: (-len(entry[0]), entry[0]))
 
 
@@ -171,10 +213,12 @@ def _game_index(path: Path, _stamp: tuple[int, int]):
     named = {_normalize(source): (source, target) for source, target in terms.items()}
     aliases = {_normalize(alias): (_normalize(source), alias) for alias, source in pack.get("aliases", {}).items()}
     effects = {_normalize(source): (source, target) for source, target in pack.get("effects", {}).items()}
+    inferred = _unranked_names(named, aliases)
+    named.update(inferred)
     names_with_aliases = {**named, **{key: (alias, named[canonical][1])
                                        for key, (canonical, alias) in aliases.items() if canonical in named}}
     return (
-        _WordIndex(names_with_aliases), _WordIndex(effects, effect=True), aliases, named,
+        _WordIndex(names_with_aliases, inferred=inferred), _WordIndex(effects, effect=True), aliases, named,
         pack.get("speech_corrections", {}), pack.get("community_aliases", {}),
         pack.get("translation_variants", {}),
     )

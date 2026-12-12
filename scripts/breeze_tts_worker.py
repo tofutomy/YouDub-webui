@@ -7,13 +7,27 @@ from math import isfinite
 from pathlib import Path
 
 INSTRUCTIONS = {
+    "angry": "请用愤怒的语气说这句话。",
+    "disgusted": "请用厌恶的语气说这句话。",
+    "fearful": "请用恐惧的语气说这句话。",
+    "sad": "请用难过的语气说这句话。",
     "happy": "请用高兴的语气说这句话。",
     "surprised": "请用惊讶的语气说这句话。",
     "neutral": "请用中性的语气说这句话。",
 }
 
 
-def _classify(jobs: list[dict], model_path: str) -> dict:
+def _select_emotion(scores: dict[str, float]) -> dict:
+    if len(scores) < 2 or not all(isfinite(score) for score in scores.values()):
+        raise RuntimeError("emotion2vec+ 返回的情绪得分不完整。")
+    (top, score), (_, runner_up) = sorted(scores.items(), key=lambda item: item[1], reverse=True)[:2]
+    # 仅接受有对应语气指令且优势明显的预测，其他和未知标签回退到中性。
+    accepted = top in INSTRUCTIONS and score >= 0.65 and score - runner_up >= 0.15
+    return {"label": top if accepted else "neutral", "scores": scores,
+            "reason": "detected" if accepted else "neutral_fallback"}
+
+
+def _classify(jobs: list[dict], model_path: str, progress: Path) -> dict:
     import soundfile as sf
     from funasr import AutoModel
 
@@ -31,14 +45,9 @@ def _classify(jobs: list[dict], model_path: str) -> dict:
                                      disable_pbar=True)
             scores = {name.rsplit("/", 1)[-1]: float(score)
                       for name, score in zip(result["labels"], result["scores"], strict=True)}
-            if len(scores) < 2 or not all(isfinite(score) for score in scores.values()):
-                raise RuntimeError("emotion2vec+ 返回的情绪得分不完整。")
-            (top, score), (_, runner_up) = sorted(scores.items(), key=lambda item: item[1], reverse=True)[:2]
-            # 保守接纳明显的高兴和惊讶，其余语气保持中性。
-            accepted = top in {"happy", "surprised"} and score >= 0.65 and score - runner_up >= 0.15
-            record = {"label": top if accepted else "neutral", "scores": scores,
-                      "reason": "detected" if accepted else "neutral_fallback"}
+            record = _select_emotion(scores)
         results[str(job["index"])] = record
+        progress.touch()
     return results
 
 
@@ -48,7 +57,7 @@ def main(manifest: Path, phase: str) -> None:
     report = manifest.parent / "emotions.json"
     if phase == "emotion":
         print("正在分析每句原声的情绪", flush=True)
-        emotions = _classify(jobs, request["emotion_model"])
+        emotions = _classify(jobs, request["emotion_model"], manifest.with_suffix(".progress"))
         temp = report.with_suffix(".partial.json")
         temp.write_text(json.dumps(emotions, ensure_ascii=False, indent=2), encoding="utf-8")
         temp.replace(report)
@@ -102,6 +111,7 @@ def main(manifest: Path, phase: str) -> None:
                     raise RuntimeError(f"第 {index} 句的 Breeze 输出无效。")
                 sf.write(temporary, audio, runtime.sample_rate, subtype="PCM_16")
             temporary.replace(output)
+            manifest.with_suffix(".progress").touch()
         finally:
             temporary.unlink(missing_ok=True)
         print(f"已完成第 {index} 句", flush=True)

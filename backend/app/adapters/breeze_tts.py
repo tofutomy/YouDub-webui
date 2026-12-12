@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -17,6 +18,7 @@ from .indextts import _file_stamp, _offline_env, _ready_audio
 from .youtube_assets import _save
 
 BREEZE_TTS_MODE = "breeze_voice_direction"
+_WORKER_IDLE_SECONDS = 600
 _RUN_NAME = re.compile(r"breeze-[0-9a-f]{20}")
 _PERCENT = re.compile(r"(?<![A-Za-z0-9_.])([0-9]+)(?:\.([0-9]+))?[ \t]*[%％]")
 _DIGITS = "零一二三四五六七八九"
@@ -118,6 +120,7 @@ def generate_tts(
             if not all(map(_ready_audio, expected)):
                 _run_worker(python, runner, manifest, "tts", runtime, expected, progress_callback, check_cancelled)
         finally:
+            manifest.with_suffix(".progress").unlink(missing_ok=True)
             manifest.unlink(missing_ok=True)
     if not (output_dir / "emotions.json").is_file() or not all(map(_ready_audio, expected)):
         raise RuntimeError(f"Breeze 合成结果不完整：{output_dir}")
@@ -129,6 +132,10 @@ def generate_tts(
 
 def _run_worker(python, runner, manifest, phase, runtime, expected, progress_callback, check_cancelled) -> None:
     log = manifest.parent / ("emotion.log" if phase == "emotion" else "inference.log")
+    # 两个阶段都只在完成一句后续期，长视频持续推进时不限制总耗时。
+    progress = manifest.with_suffix(".progress")
+    progress.touch()
+    last_stamp = progress.stat().st_mtime_ns
     if check_cancelled:
         check_cancelled()
     if progress_callback:
@@ -142,10 +149,18 @@ def _run_worker(python, runner, manifest, phase, runtime, expected, progress_cal
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
         try:
+            last_progress = time.monotonic()
             last_count = 0
             while process.poll() is None:
                 if check_cancelled:
                     check_cancelled()
+                stamp = progress.stat().st_mtime_ns
+                if stamp != last_stamp:
+                    last_stamp = stamp
+                    last_progress = time.monotonic()
+                elif time.monotonic() - last_progress >= _WORKER_IDLE_SECONDS:
+                    stage = "情绪识别" if phase == "emotion" else "语音合成"
+                    raise TimeoutError(f"Breeze {stage}超时，连续 {_WORKER_IDLE_SECONDS} 秒未完成新句子。日志：{log}")
                 count = sum(path.is_file() for path in expected)
                 if progress_callback and count != last_count:
                     progress_callback(min(99, round(count / max(1, len(expected)) * 100)),
@@ -162,7 +177,7 @@ def _run_worker(python, runner, manifest, phase, runtime, expected, progress_cal
                     process.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     process.kill()
-                    process.wait()
+                    process.wait(timeout=5)
     if process.returncode:
         lines = log.read_text(encoding="utf-8", errors="replace").strip().splitlines()
         detail = lines[-1][:500] if lines else "无错误详情"

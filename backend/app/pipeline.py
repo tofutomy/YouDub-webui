@@ -17,6 +17,18 @@ from .stops import STOPPED_MESSAGE, mark_task_as_stopped
 from .youtube import is_local_upload_url, is_localdir_url
 
 
+def _task_diarization_mode(task: dict) -> str:
+    from .adapters.breeze_tts import BREEZE_TTS_MODE
+    from .adapters.indextts import INDEXTTS_SOURCE_MODE
+    from .adapters.speaker_diarization import normalize_speaker_diarization_mode
+
+    mode = normalize_speaker_diarization_mode(task.get("speaker_diarization"))
+    # 原视频音色模式需要区分说话人，普通预设音色模式沿用任务设置。
+    if mode == "off" and task.get("tts_mode") in {BREEZE_TTS_MODE, INDEXTTS_SOURCE_MODE}:
+        return "campplus"
+    return mode
+
+
 class PipelineStopped(Exception):
     """Raised by the pipeline when a user-requested stop is observed."""
 
@@ -287,10 +299,16 @@ class PipelineRunner:
                     dubbing_segment_dir(session, translation, "vocals"), "vocals_dir",
                 )
             else:
+                from .adapters.breeze_tts import BREEZE_TTS_MODE, get_breeze_output_dir
                 from .adapters.indextts import get_indextts_output_dir, is_indextts_mode
 
-                directory = (get_indextts_output_dir(session) if is_indextts_mode(task.get("tts_mode"))
-                             else dubbing_segment_dir(session, translation, "tts"))
+                mode = task.get("tts_mode")
+                if mode == BREEZE_TTS_MODE:
+                    directory = get_breeze_output_dir(session)
+                elif is_indextts_mode(mode):
+                    directory = get_indextts_output_dir(session)
+                else:
+                    directory = dubbing_segment_dir(session, translation, "tts")
                 self.artifacts.tts_dir = _require_existing(
                     directory, "tts_dir",
                 )
@@ -462,10 +480,10 @@ class PipelineRunner:
         before = len(_json.loads(asr_file.read_text(encoding="utf-8"))["result"]["utterances"])
         source = get_source_for_task(task)
         do_filter = bool(task.get("filter_fillers"))
-        from .adapters.speaker_diarization import get_speaker_timeline, normalize_speaker_diarization_mode
+        from .adapters.speaker_diarization import get_speaker_timeline
 
         speaker_timeline = None
-        diarization_mode = normalize_speaker_diarization_mode(task.get("speaker_diarization"))
+        diarization_mode = _task_diarization_mode(task)
         if diarization_mode != "off":
             vocals = _require(self.artifacts.vocals_file, "vocals_file")
             engine_label = "Nemotron-3" if diarization_mode == "nemotron3" else "CAM++"
@@ -609,10 +627,10 @@ class PipelineRunner:
         vocals_file = _require(self.artifacts.vocals_file, "vocals_file")
         translation_file = _require(self.artifacts.translation_file, "translation_file")
         enhance_dubbing_audio = normalize_dubbing_enhance_mode(task.get("enhance_dubbing_audio"))
-        from .adapters.speaker_diarization import is_speaker_diarization_enabled, read_speaker_timeline
+        from .adapters.speaker_diarization import read_speaker_timeline
 
         speaker_timeline = None
-        if is_speaker_diarization_enabled(task.get("speaker_diarization")):
+        if _task_diarization_mode(task) != "off":
             from .adapters.openai_translate import restore_translation_speakers
 
             speaker_timeline = read_speaker_timeline(session)
@@ -633,7 +651,8 @@ class PipelineRunner:
         self.stage_message("split_audio", f"Created vocal reference segments{polish_tag}")
 
     def _tts(self, task: dict) -> None:
-        from .adapters.indextts import is_indextts_mode
+        from .adapters.breeze_tts import BREEZE_TTS_MODE
+        from .adapters.indextts import INDEXTTS_SOURCE_MODE, is_indextts_mode
         from .adapters.qwen3_tts import is_qwen3_tts_mode
 
         session = _require(self.artifacts.session, "session")
@@ -642,21 +661,37 @@ class PipelineRunner:
         source = get_source_for_task(task)
         tts_mode = task.get("tts_mode")
         text_normalize = bool(task.get("tts_text_normalize"))
-        if is_indextts_mode(tts_mode):
+
+        def check_cancelled() -> None:
+            if worker.is_stop_requested(self.task_id):
+                raise PipelineStopped(STOPPED_MESSAGE)
+
+        per_speaker = _task_diarization_mode(task) != "off"
+        if tts_mode in {BREEZE_TTS_MODE, INDEXTTS_SOURCE_MODE}:
+            import json
+
+            items = json.loads(translation_file.read_text(encoding="utf-8"))["translation"]
+            if any(not str(row.get("speaker", "")).startswith(("spk-", "unknown-")) for row in items):
+                raise ValueError("原视频音色模式需要原声分人结果，请从句子划分阶段重跑。")
+        if tts_mode == BREEZE_TTS_MODE:
+            from .adapters.breeze_tts import generate_tts as generate_breeze
+
+            self.stage_message("tts", "使用 Breeze TTS 2：固定原声音色，逐句识别情绪")
+            self.artifacts.tts_dir = generate_breeze(
+                translation_file, vocals_dir, session, target_language=source.target_language,
+                speaker_diarization=per_speaker, text_normalize=text_normalize,
+                progress_callback=lambda progress, message: self.stage_progress("tts", progress, message),
+                check_cancelled=check_cancelled,
+            )
+        elif is_indextts_mode(tts_mode):
             from .adapters.indextts import generate_tts as generate_indextts
 
-            def check_cancelled() -> None:
-                if worker.is_stop_requested(self.task_id):
-                    raise PipelineStopped(STOPPED_MESSAGE)
-
-            from .adapters.speaker_diarization import is_speaker_diarization_enabled
-
-            per_speaker = is_speaker_diarization_enabled(task.get("speaker_diarization"))
-            voice_mode = "按说话人选音色" if per_speaker else "全片使用同一固定音色"
+            source_voice = tts_mode == INDEXTTS_SOURCE_MODE
+            voice_mode = "使用原视频音色" if source_voice else ("按说话人选预设音色" if per_speaker else "全片使用同一固定音色")
             self.stage_message("tts", f"Using IndexTTS 2.5 (target={source.target_language})，{voice_mode}")
             self.artifacts.tts_dir = generate_indextts(
                 translation_file, vocals_dir, session, target_language=source.target_language,
-                speaker_diarization=per_speaker,
+                speaker_diarization=per_speaker, source_voice=source_voice,
                 text_normalize=text_normalize,
                 progress_callback=lambda progress, message: self.stage_progress("tts", progress, message),
                 check_cancelled=check_cancelled,

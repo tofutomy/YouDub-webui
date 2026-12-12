@@ -373,6 +373,22 @@ def build_task_config_schema() -> dict[str, Any]:
                                 "en": "Uses a fixed voice per identified speaker and the matching source clip for each line's emotion.",
                             },
                         },
+                        {
+                            "value": "indextts25_source",
+                            "label": {"zh": "IndexTTS 2.5 原视频音色 + 原句情绪", "en": "IndexTTS 2.5 original voice + source emotion"},
+                            "description": {
+                                "zh": "从视频中为每位已识别的说话人选一段固定原声，每句参考当句原声情绪。未指定分人引擎时自动使用 CAM++。",
+                                "en": "Uses a fixed reference from the video for each identified speaker and each line's audio for emotion. Defaults to CAM++ when no diarization engine is selected.",
+                            },
+                        },
+                        {
+                            "value": "breeze_voice_direction",
+                            "label": {"zh": "Breeze TTS 2 原视频音色 + 自动情绪", "en": "Breeze TTS 2 original voice + automatic emotion"},
+                            "description": {
+                                "zh": "按说话人使用固定原声和转写，自动判断逐句语气。未指定分人引擎时自动使用 CAM++。用于中文配音，本地权重和产出按上游许可限研究及非商用。",
+                                "en": "Uses a fixed source voice and transcript per speaker with automatic line emotion for Chinese dubbing. Local weights and outputs are licensed for research and noncommercial use.",
+                            },
+                        },
                     ],
                 },
                 {

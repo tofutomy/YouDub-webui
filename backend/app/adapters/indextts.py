@@ -16,6 +16,7 @@ from ..config import DATA_DIR, REPO_ROOT
 from .youtube_assets import _save
 
 INDEXTTS_MODE = "indextts25"
+INDEXTTS_SOURCE_MODE = "indextts25_source"
 _LANGUAGES = {"zh": "ZH", "en": "EN", "ja": "JA", "es": "ES", "ar": "AR"}
 _RUN_NAME = re.compile(r"indextts25-[0-9a-f]{20}")
 _ENV_NAMES = frozenset({
@@ -34,7 +35,7 @@ class PreviewBusy(RuntimeError):
 
 
 def is_indextts_mode(mode: str | None) -> bool:
-    return (mode or "").strip().lower() == INDEXTTS_MODE
+    return (mode or "").strip().lower() in {INDEXTTS_MODE, INDEXTTS_SOURCE_MODE}
 
 
 def _result_file(session: Path) -> Path:
@@ -232,6 +233,7 @@ def generate_tts(
     target_language: str,
     text_normalize: bool = False,
     speaker_diarization: bool = False,
+    source_voice: bool = False,
     progress_callback: Callable[[int, str], None] | None = None,
     check_cancelled: Callable[[], None] | None = None,
 ) -> Path:
@@ -242,19 +244,29 @@ def generate_tts(
 
     runtime = _runtime_dir()
     engine, python, weights = _engine_paths(runtime)
-    catalog = _voice_catalog(runtime)
-    preferences = _preferences(catalog)
+    items = json.loads(translation_file.read_text(encoding="utf-8"))["translation"]
     default_path = Path(os.getenv("INDEXTTS_SPEAKER_WAV") or runtime / "speaker.wav").expanduser().resolve()
-    speaker = catalog.get(preferences["fixed_voice"], ("default", default_path))[1]
-    if not speaker_diarization and not _ready_audio(speaker):
-        raise ValueError(f"IndexTTS 的固定音色参考音频无效或缺失：{speaker}")
+    profiles: dict[str, Path] = {}
+    source_refs: dict[int, tuple[Path, str]] = {}
+    if source_voice:
+        from ._source_tts_voice import source_voice_references
+
+        source_refs = source_voice_references(items, vocals_dir, per_speaker=speaker_diarization)
+        speaker = default_path
+    else:
+        catalog = _voice_catalog(runtime)
+        preferences = _preferences(catalog)
+        speaker = catalog.get(preferences["fixed_voice"], ("default", default_path))[1]
+        if not speaker_diarization and not _ready_audio(speaker):
+            raise ValueError(f"IndexTTS 的固定音色参考音频无效或缺失：{speaker}")
+        if speaker_diarization:
+            profiles = _speaker_profiles(items, vocals_dir, session, catalog, preferences)
     alpha = float(os.getenv("INDEXTTS_EMO_ALPHA", "0.7"))
     if not 0 <= alpha <= 1:
         raise ValueError("INDEXTTS_EMO_ALPHA 必须在 0 到 1 之间。")
 
-    items = json.loads(translation_file.read_text(encoding="utf-8"))["translation"]
-    profiles = _speaker_profiles(items, vocals_dir, session, catalog, preferences) if speaker_diarization else {}
     jobs, references, speaker_stamps = [], [], {}
+    selected_voices = {key: value.name for key, value in profiles.items()}
     for index, row in enumerate(items, start=1):
         text = (row.get("dst") or row.get("zh") or "").strip()
         # 仅改写发往 IndexTTS 的配音文本（去除括号备注，按需词条口语化），同时自动纳入签名以隔离缓存
@@ -267,7 +279,15 @@ def generate_tts(
         if text and not _ready_audio(reference):
             raise ValueError(f"第 {index} 句的原声切片缺失或无效，无法参考原句情绪。")
         references.append(_file_stamp(reference) if text else None)
-        voice = profiles.get(row.get("speaker"), reference) if speaker_diarization else speaker
+        if source_voice:
+            voice = source_refs.get(index, (reference, ""))[0]
+            if text:
+                key = str(row.get("speaker") or "") if speaker_diarization else "default"
+                if speaker_diarization and not key.startswith("spk-"):
+                    key = f"unknown-{index}"
+                selected_voices[key] = voice.name
+        else:
+            voice = profiles.get(row.get("speaker"), reference) if speaker_diarization else speaker
         if text:
             speaker_stamps[str(voice)] = _file_stamp(voice)
         jobs.append({"index": index, "text": text, "emotion_audio": str(reference) if text else None,
@@ -294,7 +314,7 @@ def generate_tts(
             manifest.unlink(missing_ok=True)
     if any(not _ready_audio(Path(job["output"])) for job in jobs):
         raise RuntimeError(f"IndexTTS 合成结果不完整：{output_dir}")
-    _save(_result_file(session), json.dumps({"directory": output_dir.name, "voices": {key: value.name for key, value in profiles.items()}}).encode("utf-8"))
+    _save(_result_file(session), json.dumps({"directory": output_dir.name, "voices": selected_voices}).encode("utf-8"))
     if progress_callback is not None:
         progress_callback(100, f"已生成 {len(jobs)} 个 IndexTTS 片段")
     return output_dir

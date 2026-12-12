@@ -62,6 +62,8 @@ STAGES: tuple[StageSpec, ...] = (
             "segments/tts/*.wav",
             "segments/tts/*/*.wav",
             "metadata/tts.indextts25.json",
+            "metadata/tts.breeze.json",
+            "segments/tts/breeze-*/emotions.json",
             "metadata/tts_quality_guard.json",
         ),
     ),

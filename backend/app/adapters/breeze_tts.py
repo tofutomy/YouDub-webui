@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Literal
 
 from ..config import DATA_DIR, REPO_ROOT
 from ._source_tts_voice import source_voice_references
@@ -19,10 +19,37 @@ from .youtube_assets import _save
 
 BREEZE_TTS_MODE = "breeze_voice_direction"
 BREEZE_SENTENCE_MODE = "breeze_sentence_reference"
+DEFAULT_BREEZE_EMOTION_ENGINE = "emotion2vec"
+BREEZE_EMOTION_ENGINES = ("emotion2vec", "bude_whisper", "midashenglm", "qwen25_omni")
+BreezeEmotionEngine = Literal["emotion2vec", "bude_whisper", "midashenglm", "qwen25_omni"]
 _WORKER_IDLE_SECONDS = 600
 _RUN_NAME = re.compile(r"breeze-[0-9a-f]{20}")
 _PERCENT = re.compile(r"(?<![A-Za-z0-9_.])([0-9]+)(?:\.([0-9]+))?[ \t]*[%％]")
 _DIGITS = "零一二三四五六七八九"
+
+# 情绪识别引擎展示名与默认本地目录配置
+BREEZE_EMOTION_ENGINE_LABELS: dict[str, str] = {
+    "emotion2vec": "Emotion2Vec+ Base",
+    "bude_whisper": "BUD-E Whisper + Empathic-Insight",
+    "midashenglm": "MiDashengLM-7B (BF16)",
+    "qwen25_omni": "Qwen2.5-Omni-7B Thinker (BF16)",
+}
+
+
+def normalize_breeze_emotion_engine(value: object, *, strict: bool = False) -> BreezeEmotionEngine:
+    """将 Breeze 情绪识别引擎配置规整为合法枚举值。"""
+    if value is None:
+        return DEFAULT_BREEZE_EMOTION_ENGINE
+    cleaned = str(value).strip().lower()
+    if not cleaned:
+        return DEFAULT_BREEZE_EMOTION_ENGINE
+    if cleaned in BREEZE_EMOTION_ENGINES:
+        return cleaned  # type: ignore[return-value]
+    if strict:
+        raise ValueError(
+            f"不支持的 Breeze 情绪识别引擎：{value!r}，可选值：{', '.join(BREEZE_EMOTION_ENGINES)}"
+        )
+    return DEFAULT_BREEZE_EMOTION_ENGINE
 
 
 def _percent_to_speech(match: re.Match) -> str:
@@ -54,7 +81,9 @@ def is_breeze_mode(mode: str | None) -> bool:
     return mode in (BREEZE_TTS_MODE, BREEZE_SENTENCE_MODE)
 
 
-def get_breeze_output_dir(session: Path, *, mode: str = BREEZE_TTS_MODE) -> Path:
+def get_breeze_output_dir(
+    session: Path, *, mode: str = BREEZE_TTS_MODE, emotion_engine: str | None = None
+) -> Path:
     result = session / "metadata" / "tts.breeze.json"
     try:
         metadata = json.loads(result.read_text(encoding="utf-8"))
@@ -65,26 +94,107 @@ def get_breeze_output_dir(session: Path, *, mode: str = BREEZE_TTS_MODE) -> Path
         raise ValueError("Breeze 配音目录无效，请重跑语音合成阶段。")
     if metadata.get("mode", BREEZE_TTS_MODE) != mode:
         raise ValueError("Breeze 配音模式已更改，请重跑语音合成阶段。")
+    if mode == BREEZE_TTS_MODE and emotion_engine is not None:
+        saved_engine = normalize_breeze_emotion_engine(metadata.get("emotion_engine"))
+        if saved_engine != normalize_breeze_emotion_engine(emotion_engine):
+            raise ValueError("Breeze 情绪识别引擎已更改，请重跑语音合成阶段。")
     return session / "segments" / "tts" / name
+
+
+def _collect_hf_weight_files(model_dir: Path, *, only_prefix: str | None = None) -> tuple[Path, ...]:
+    """收集 HuggingFace 模型目录下的分片索引与权重文件，用于完整性检查与缓存签名。"""
+    index_file = model_dir / "model.safetensors.index.json"
+    if index_file.is_file():
+        weight_map = json.loads(index_file.read_text(encoding="utf-8")).get("weight_map") or {}
+        shards = sorted({
+            shard for key, shard in weight_map.items()
+            if only_prefix is None or key.startswith(only_prefix)
+        })
+        if not shards:
+            shards = sorted(set(weight_map.values()))
+        return (index_file, *(model_dir / shard for shard in shards))
+    for single in ("model.safetensors", "pytorch_model.bin"):
+        candidate = model_dir / single
+        if candidate.is_file():
+            return (candidate,)
+    return (model_dir / "model.safetensors",)
+
+
+def _resolve_emotion_runtime(runtime: Path, engine: BreezeEmotionEngine) -> tuple[dict[str, str], tuple[Path, ...]]:
+    """解析指定情绪识别引擎的本地权重路径及待校验文件清单。"""
+    if engine == "emotion2vec":
+        model_dir = Path(os.getenv("BREEZE_EMOTION2VEC_DIR") or runtime / "emotion2vec-plus-base").expanduser().resolve()
+        files = tuple(model_dir / name for name in ("model.pt", "config.yaml", "configuration.json", "tokens.txt"))
+        return {"model": str(model_dir)}, files
+
+    if engine == "bude_whisper":
+        encoder_dir = Path(os.getenv("BREEZE_BUDE_WHISPER_DIR") or runtime / "bude-whisper").expanduser().resolve()
+        heads_dir = Path(
+            os.getenv("BREEZE_EMPATHIC_INSIGHT_DIR") or runtime / "empathic-insight-voice-large"
+        ).expanduser().resolve()
+        head_files = tuple(sorted(heads_dir.glob("*.pth"))) if heads_dir.is_dir() else ()
+        if not head_files:
+            # 用占位路径触发统一的缺失文件报错提示
+            head_files = (heads_dir / "model_Amusement_best.pth",)
+        files = (
+            encoder_dir / "config.json",
+            encoder_dir / "preprocessor_config.json",
+            *_collect_hf_weight_files(encoder_dir),
+            *head_files,
+        )
+        return {"encoder": str(encoder_dir), "heads": str(heads_dir)}, files
+
+    if engine == "midashenglm":
+        model_dir = Path(
+            os.getenv("BREEZE_MIDASHENGLM_DIR") or runtime / "midashenglm-7b-0804-bf16"
+        ).expanduser().resolve()
+        files = (
+            model_dir / "config.json",
+            model_dir / "modeling_midashenglm.py",
+            model_dir / "processing_midashenglm.py",
+            *_collect_hf_weight_files(model_dir),
+        )
+        return {"model": str(model_dir)}, files
+
+    if engine == "qwen25_omni":
+        model_dir = Path(
+            os.getenv("BREEZE_QWEN25_OMNI_DIR") or runtime / "qwen2.5-omni-7b"
+        ).expanduser().resolve()
+        files = (
+            model_dir / "config.json",
+            model_dir / "preprocessor_config.json",
+            *_collect_hf_weight_files(model_dir, only_prefix="thinker."),
+        )
+        return {"model": str(model_dir)}, files
+
+    raise ValueError(f"不支持的 Breeze 情绪识别引擎：{engine}")
 
 
 def generate_tts(
     translation_file: Path, vocals_dir: Path, session: Path, *, target_language: str,
     text_normalize: bool = False, speaker_diarization: bool = False, mode: str = BREEZE_TTS_MODE,
+    emotion_engine: str = DEFAULT_BREEZE_EMOTION_ENGINE,
     progress_callback: Callable[[int, str], None] | None = None,
     check_cancelled: Callable[[], None] | None = None,
 ) -> Path:
     if not target_language.lower().startswith("zh"):
         raise ValueError("当前 Breeze Voice Direction 模式用于中文配音。")
     use_emotion_labels = mode == BREEZE_TTS_MODE
+    engine = normalize_breeze_emotion_engine(emotion_engine, strict=True)
     runtime = Path(os.getenv("BREEZE_TTS_RUNTIME_DIR") or DATA_DIR / "breeze-tts2").expanduser().resolve()
-    source, model, emotion_model = runtime / "source", runtime / "model", runtime / "emotion2vec-plus-base"
+    source, model = runtime / "source", runtime / "model"
     python = os.getenv("BREEZE_TTS_PYTHON") or sys.executable
-    files = (source / "breeze_infer" / "runtime.py", source / "breeze_infer" / "templates.py",
-             model / "config.json", model / "model.safetensors.index.json",
-             model / "audio_tokenizer" / "model.safetensors")
+    files: tuple[Path, ...] = (
+        source / "breeze_infer" / "runtime.py",
+        source / "breeze_infer" / "templates.py",
+        model / "config.json",
+        model / "model.safetensors.index.json",
+        model / "audio_tokenizer" / "model.safetensors",
+    )
+    emotion_models: dict[str, str] = {}
     if use_emotion_labels:
-        files += tuple(emotion_model / name for name in ("model.pt", "config.yaml", "configuration.json", "tokens.txt"))
+        emotion_models, emotion_files = _resolve_emotion_runtime(runtime, engine)
+        files += emotion_files
     if missing := next((file for file in files if not file.is_file()), None):
         raise FileNotFoundError(f"Breeze 运行文件缺失：{missing}")
     shards = json.loads(files[3].read_text(encoding="utf-8"))["weight_map"]
@@ -110,6 +220,7 @@ def generate_tts(
                     raise ValueError(f"第 {index} 句的说话人缺少带原文转写的可用音色参考。")
                 reference, transcript = profiles[index]
                 job["emotion_audio"] = str(original)
+                job["src"] = str(row.get("src") or "").strip()
                 audio_paths.add(original)
             else:
                 reference, transcript = original, str(row.get("src") or "").strip()
@@ -120,8 +231,9 @@ def generate_tts(
         jobs.append(job)
 
     runner = REPO_ROOT / "scripts" / "breeze_tts_worker.py"
-    stamps = [_file_stamp(file) for file in (*files, runner, *sorted(audio_paths))]
-    signature = (mode, jobs, stamps, _file_stamp(translation_file))
+    emotion_engines_script = REPO_ROOT / "scripts" / "breeze_emotion_engines.py"
+    stamps = [_file_stamp(file) for file in (*files, runner, emotion_engines_script, *sorted(audio_paths))]
+    signature = (mode, engine if use_emotion_labels else None, jobs, stamps, _file_stamp(translation_file))
     digest = hashlib.sha256(json.dumps(signature, ensure_ascii=False).encode("utf-8")).hexdigest()[:20]
     output_dir = session / "segments" / "tts" / f"breeze-{digest}"
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -132,14 +244,23 @@ def generate_tts(
     needs_emotions = use_emotion_labels and not emotion_report.is_file()
     if needs_emotions or not all(map(_ready_audio, expected)):
         manifest = output_dir / "request.json"
-        request = {"source": str(source), "model": str(model), "use_emotion_labels": use_emotion_labels, "jobs": jobs}
+        request = {
+            "source": str(source),
+            "model": str(model),
+            "use_emotion_labels": use_emotion_labels,
+            "emotion_engine": engine,
+            "jobs": jobs,
+        }
         if use_emotion_labels:
-            request["emotion_model"] = str(emotion_model)
+            request["emotion_models"] = emotion_models
+            if "model" in emotion_models:
+                request["emotion_model"] = emotion_models["model"]
         _save(manifest, json.dumps(request, ensure_ascii=False).encode("utf-8"))
         try:
-            # 分开启动进程，避免 FunASR 与 Transformers 对 PyTorch 运行时的初始化互相干扰。
+            # 分开启动进程，避免情绪模型与 Breeze 对显存及运行时的初始化互相干扰。
             if needs_emotions:
-                _run_worker(python, runner, manifest, "emotion", runtime, [], progress_callback, check_cancelled)
+                _run_worker(python, runner, manifest, "emotion", runtime, [], progress_callback, check_cancelled,
+                            emotion_engine=engine)
             if not all(map(_ready_audio, expected)):
                 _run_worker(python, runner, manifest, "tts", runtime, expected, progress_callback, check_cancelled)
         finally:
@@ -147,13 +268,20 @@ def generate_tts(
             manifest.unlink(missing_ok=True)
     if (use_emotion_labels and not emotion_report.is_file()) or not all(map(_ready_audio, expected)):
         raise RuntimeError(f"Breeze 合成结果不完整：{output_dir}")
-    result = {"directory": output_dir.name, "mode": mode,
-              "references": {str(job["index"]): Path(job["speaker"]).name for job in jobs if job["text"]}}
+    result = {
+        "directory": output_dir.name,
+        "mode": mode,
+        "emotion_engine": engine if use_emotion_labels else None,
+        "references": {str(job["index"]): Path(job["speaker"]).name for job in jobs if job["text"]},
+    }
     _save(session / "metadata" / "tts.breeze.json", json.dumps(result).encode("utf-8"))
     return output_dir
 
 
-def _run_worker(python, runner, manifest, phase, runtime, expected, progress_callback, check_cancelled) -> None:
+def _run_worker(
+    python, runner, manifest, phase, runtime, expected, progress_callback, check_cancelled,
+    *, emotion_engine: str = DEFAULT_BREEZE_EMOTION_ENGINE,
+) -> None:
     log = manifest.parent / ("emotion.log" if phase == "emotion" else "inference.log")
     # 两个阶段都只在完成一句后续期，长视频持续推进时不限制总耗时。
     progress = manifest.with_suffix(".progress")
@@ -162,7 +290,8 @@ def _run_worker(python, runner, manifest, phase, runtime, expected, progress_cal
     if check_cancelled:
         check_cancelled()
     if progress_callback:
-        progress_callback(0, "正在识别原句情绪" if phase == "emotion" else "正在加载 Breeze")
+        engine_label = BREEZE_EMOTION_ENGINE_LABELS.get(emotion_engine, emotion_engine)
+        progress_callback(0, f"正在识别原句情绪（{engine_label}）" if phase == "emotion" else "正在加载 Breeze")
     with log.open("w", encoding="utf-8") as stream:
         process = subprocess.Popen(
             [python, "-B", "-u", str(runner), str(manifest), phase], cwd=runtime,

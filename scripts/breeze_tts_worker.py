@@ -6,51 +6,27 @@ import sys
 from math import isfinite
 from pathlib import Path
 
-INSTRUCTIONS = {
-    "angry": "请用愤怒的语气说这句话。",
-    "disgusted": "请用厌恶的语气说这句话。",
-    "fearful": "请用恐惧的语气说这句话。",
-    "sad": "请用难过的语气说这句话。",
-    "happy": "请用高兴的语气说这句话。",
-    "surprised": "请用惊讶的语气说这句话。",
-    "neutral": "请用中性的语气说这句话。",
-}
+# 确保直接运行 scripts/breeze_tts_worker.py 时可导入同目录的情绪识别模块
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from breeze_emotion_engines import BASIC_INSTRUCTIONS, classify_emotions
+
+INSTRUCTIONS = BASIC_INSTRUCTIONS
 MANDARIN_INSTRUCTION = "用自然、清晰的标准普通话说。"
 SENTENCE_MANDARIN_INSTRUCTION = MANDARIN_INSTRUCTION + "请按母语普通话的发音和声调朗读，保持原句的语气变化。"
 
 
-def _select_emotion(scores: dict[str, float]) -> dict:
-    if len(scores) < 2 or not all(isfinite(score) for score in scores.values()):
-        raise RuntimeError("emotion2vec+ 返回的情绪得分不完整。")
-    (top, score), (_, runner_up) = sorted(scores.items(), key=lambda item: item[1], reverse=True)[:2]
-    # 仅接受有对应语气指令且优势明显的预测，其他和未知标签回退到中性。
-    accepted = top in INSTRUCTIONS and score >= 0.65 and score - runner_up >= 0.15
-    return {"label": top if accepted else "neutral", "scores": scores,
-            "reason": "detected" if accepted else "neutral_fallback"}
-
-
-def _classify(jobs: list[dict], model_path: str, progress: Path) -> dict:
-    import soundfile as sf
-    from funasr import AutoModel
-
-    model = None
-    results = {}
-    for job in jobs:
-        if not job["text"]:
-            continue
-        path = job["emotion_audio"]
-        record = {"label": "neutral", "scores": {}, "reason": "short_clip"}
-        if sf.info(path).duration >= 0.8:
-            if model is None:
-                model = AutoModel(model=model_path, device="cpu", ncpu=2, disable_update=True)
-            result, = model.generate(input=path, granularity="utterance", extract_embedding=False,
-                                     disable_pbar=True)
-            scores = {name.rsplit("/", 1)[-1]: float(score)
-                      for name, score in zip(result["labels"], result["scores"], strict=True)}
-            record = _select_emotion(scores)
-        results[str(job["index"])] = record
-        progress.touch()
-    return results
+def _resolve_emotion_instruction(record: dict) -> str:
+    """从 emotions.json 单句记录生成最终的 Breeze 语气指令（兼容旧版纯标签格式）。"""
+    direct = str(record.get("instruction") or "").strip()
+    if direct:
+        if not direct.endswith(("。", "！", "？")):
+            direct += "。"
+        return direct + MANDARIN_INSTRUCTION
+    label = str(record.get("label") or "neutral")
+    return INSTRUCTIONS.get(label, INSTRUCTIONS["neutral"]) + MANDARIN_INSTRUCTION
 
 
 def main(manifest: Path, phase: str) -> None:
@@ -58,8 +34,12 @@ def main(manifest: Path, phase: str) -> None:
     jobs = request["jobs"]
     report = manifest.parent / "emotions.json"
     if phase == "emotion":
-        print("正在分析每句原声的情绪", flush=True)
-        emotions = _classify(jobs, request["emotion_model"], manifest.with_suffix(".progress"))
+        engine = str(request.get("emotion_engine") or "emotion2vec")
+        models = dict(request.get("emotion_models") or {})
+        if not models and request.get("emotion_model"):
+            models = {"model": str(request["emotion_model"])}
+        print(f"正在分析每句原声的情绪（引擎={engine}）", flush=True)
+        emotions = classify_emotions(engine, jobs, models, manifest.with_suffix(".progress"))
         temp = report.with_suffix(".partial.json")
         temp.write_text(json.dumps(emotions, ensure_ascii=False, indent=2), encoding="utf-8")
         temp.replace(report)
@@ -105,7 +85,7 @@ def main(manifest: Path, phase: str) -> None:
                     runtime = FastBreezeStreamingRuntime(model, codec, config, tokenizer=tokenizer)
                 instruction = SENTENCE_MANDARIN_INSTRUCTION
                 if emotions is not None:
-                    instruction = INSTRUCTIONS[emotions[str(index)]["label"]] + MANDARIN_INSTRUCTION
+                    instruction = _resolve_emotion_instruction(emotions[str(index)])
                 item = {"id": str(index), "text": text, "speaker": "S0", "ref_audio_path": job["speaker"],
                         "ref_text": job["reference_text"], "instruction": instruction}
                 set_all_seeds(index)

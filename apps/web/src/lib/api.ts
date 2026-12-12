@@ -51,6 +51,7 @@ export type StageStatus = "pending" | "running" | "succeeded" | "failed"
 export type TaskStatus = "queued" | "running" | "succeeded" | "failed"
 export type DubbingEnhanceMode = "off" | "standard" | "strong"
 export type SpeakerDiarizationMode = "off" | "campplus" | "nemotron3"
+export type BreezeEmotionEngine = "emotion2vec" | "bude_whisper" | "midashenglm" | "qwen25_omni"
 
 export type TaskStage = {
   task_id: string
@@ -86,6 +87,7 @@ export type Task = {
   translate_mode: string | null
   validate_translation: number | null
   tts_mode: string | null
+  breeze_emotion_engine: BreezeEmotionEngine | null
   tts_short_ref_window: number | null
   tts_text_normalize: number | null
   translate_provider_id: string | null
@@ -155,6 +157,7 @@ export type StageConfig = {
   translate_mode: string
   validate_translation: boolean
   tts_mode: string
+  breeze_emotion_engine: BreezeEmotionEngine
   tts_short_ref_window: boolean
   tts_text_normalize: boolean
   translate_provider_id: string

@@ -6,6 +6,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from ..adapters.breeze_tts import DEFAULT_BREEZE_EMOTION_ENGINE, normalize_breeze_emotion_engine
 from ..adapters.ffmpeg import DEFAULT_DUBBING_ENHANCE_MODE, normalize_dubbing_enhance_mode
 from ..adapters.speaker_diarization import DEFAULT_SPEAKER_DIARIZATION_MODE, normalize_speaker_diarization_mode
 from ..config import LOG_DIR
@@ -68,18 +69,20 @@ def create_task(
     speaker_diarization: bool | str | int | None = DEFAULT_SPEAKER_DIARIZATION_MODE,
     tts_short_ref_window: bool = True,
     tts_text_normalize: bool = False,
+    breeze_emotion_engine: str | None = DEFAULT_BREEZE_EMOTION_ENGINE,
 ) -> str:
     new_id = task_id or str(uuid.uuid4())
     created_at = now_iso()
     enhance_mode = normalize_dubbing_enhance_mode(enhance_dubbing_audio)
     diarization_mode = normalize_speaker_diarization_mode(speaker_diarization)
+    emotion_engine = normalize_breeze_emotion_engine(breeze_emotion_engine)
     with connect() as conn:
         conn.execute(
             """
-            INSERT INTO tasks (id, url, status, current_stage, created_at, asr_language, target_language, add_subtitles, enhance_dubbing_audio, asr_model, translate_mode, validate_translation, tts_mode, translate_provider_id, stop_after_translate, filter_fillers, demucs_model, demucs_shifts, storage_workdir, firefox_profile, translation_glossary, translation_terms, merge_short_sentences, tts_short_ref_window, tts_text_normalize, speaker_diarization, updated_at)
-            VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO tasks (id, url, status, current_stage, created_at, asr_language, target_language, add_subtitles, enhance_dubbing_audio, asr_model, translate_mode, validate_translation, tts_mode, translate_provider_id, stop_after_translate, filter_fillers, demucs_model, demucs_shifts, storage_workdir, firefox_profile, translation_glossary, translation_terms, merge_short_sentences, tts_short_ref_window, tts_text_normalize, breeze_emotion_engine, speaker_diarization, updated_at)
+            VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (new_id, url, STAGES[0].name, created_at, asr_language, target_language, int(add_subtitles), enhance_mode, asr_model, translate_mode, int(validate_translation), tts_mode, translate_provider_id, int(stop_after_translate), int(filter_fillers), demucs_model, demucs_shifts, storage_workdir, firefox_profile, translation_glossary, translation_terms, int(merge_short_sentences), int(tts_short_ref_window), int(tts_text_normalize), diarization_mode, now_iso(timespec="microseconds")),
+            (new_id, url, STAGES[0].name, created_at, asr_language, target_language, int(add_subtitles), enhance_mode, asr_model, translate_mode, int(validate_translation), tts_mode, translate_provider_id, int(stop_after_translate), int(filter_fillers), demucs_model, demucs_shifts, storage_workdir, firefox_profile, translation_glossary, translation_terms, int(merge_short_sentences), int(tts_short_ref_window), int(tts_text_normalize), emotion_engine, diarization_mode, now_iso(timespec="microseconds")),
         )
         conn.executemany(
             """
@@ -214,6 +217,7 @@ def get_task(task_id: str) -> dict[str, Any] | None:
         ).fetchall()
     result = dict(task)
     result["enhance_dubbing_audio"] = normalize_dubbing_enhance_mode(result.get("enhance_dubbing_audio"))
+    result["breeze_emotion_engine"] = normalize_breeze_emotion_engine(result.get("breeze_emotion_engine"))
     result["stages"] = [dict(stage) for stage in stages]
     return result
 
@@ -314,7 +318,7 @@ _TASK_WRITABLE_FIELDS = frozenset({
     "url", "title", "duration_seconds", "status", "current_stage", "session_path", "final_video_path",
     "error_message", "started_at", "completed_at", "asr_language", "target_language",
     "add_subtitles", "enhance_dubbing_audio", "asr_model", "stop_requested", "translate_mode",
-    "validate_translation", "tts_mode", "tts_short_ref_window", "tts_text_normalize", "translate_provider_id", "translation_glossary", "translation_terms",
+    "validate_translation", "tts_mode", "tts_short_ref_window", "tts_text_normalize", "breeze_emotion_engine", "translate_provider_id", "translation_glossary", "translation_terms",
     "stop_after_translate", "filter_fillers", "merge_short_sentences", "speaker_diarization", "demucs_model", "demucs_shifts",
 })
 _STAGE_WRITABLE_FIELDS = frozenset({
@@ -335,6 +339,9 @@ def update_task(task_id: str, **fields: Any) -> None:
     if "speaker_diarization" in fields:
         fields = dict(fields)
         fields["speaker_diarization"] = normalize_speaker_diarization_mode(fields["speaker_diarization"])
+    if "breeze_emotion_engine" in fields:
+        fields = dict(fields)
+        fields["breeze_emotion_engine"] = normalize_breeze_emotion_engine(fields["breeze_emotion_engine"])
     assignments = ", ".join(f"{key} = ?" for key in fields)
     with connect() as conn:
         conn.execute(f"UPDATE tasks SET {assignments}, updated_at = ? WHERE id = ?",

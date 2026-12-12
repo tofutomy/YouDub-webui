@@ -1,10 +1,28 @@
+import json
+import sys
+from pathlib import Path
+
 import numpy as np
+import pytest
 import soundfile as sf
 
 from backend.app.adapters._source_tts_voice import source_voice_references
-from backend.app.adapters.breeze_tts import BREEZE_TTS_MODE, _PERCENT, _percent_to_speech
+from backend.app.adapters.breeze_tts import (
+    BREEZE_TTS_MODE,
+    _PERCENT,
+    _percent_to_speech,
+    get_breeze_output_dir,
+    normalize_breeze_emotion_engine,
+)
 from backend.app.adapters.indextts import INDEXTTS_MODE, INDEXTTS_SOURCE_MODE
 from backend.app.pipeline import _task_diarization_mode
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parents[2] / "scripts")
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from breeze_emotion_engines import build_bude_instruction, sanitize_breeze_instruction
+from breeze_tts_worker import MANDARIN_INSTRUCTION, _resolve_emotion_instruction
 
 
 def test_source_voice_references_stay_with_the_confirmed_speaker(tmp_path):
@@ -33,3 +51,39 @@ def test_source_modes_default_to_diarization_without_changing_preset_mode():
 
 def test_breeze_reads_percentages_in_chinese_text():
     assert _PERCENT.sub(_percent_to_speech, "我原本100%想选，12.5%也行") == "我原本百分之百想选，百分之十二点五也行"
+
+
+def test_breeze_emotion_engine_normalization_and_cache_check(tmp_path):
+    assert normalize_breeze_emotion_engine(None) == "emotion2vec"
+    assert normalize_breeze_emotion_engine("") == "emotion2vec"
+    assert normalize_breeze_emotion_engine("BUDE_WHISPER") == "bude_whisper"
+    assert normalize_breeze_emotion_engine("midashenglm", strict=True) == "midashenglm"
+    assert normalize_breeze_emotion_engine("qwen25_omni", strict=True) == "qwen25_omni"
+    with pytest.raises(ValueError):
+        normalize_breeze_emotion_engine("unknown_engine", strict=True)
+
+    meta = tmp_path / "metadata" / "tts.breeze.json"
+    meta.parent.mkdir(parents=True, exist_ok=True)
+    # 兼容旧版缺少 emotion_engine 字段的记录（默认视为 emotion2vec）
+    meta.write_text(json.dumps({"directory": "breeze-0123456789abcdef0123", "mode": BREEZE_TTS_MODE}), encoding="utf-8")
+    assert get_breeze_output_dir(tmp_path, mode=BREEZE_TTS_MODE, emotion_engine="emotion2vec").name == "breeze-0123456789abcdef0123"
+    with pytest.raises(ValueError, match="情绪识别引擎"):
+        get_breeze_output_dir(tmp_path, mode=BREEZE_TTS_MODE, emotion_engine="bude_whisper")
+
+
+def test_bude_instruction_builder_and_llm_sanitizer():
+    strong = build_bude_instruction({"Elation": 3.2, "Surprise": 2.7, "Arousal": 2.8, "Age": 3.9})
+    assert strong["label"] == "Elation"
+    assert "Age" not in strong["scores"]
+    assert "强烈" in strong["instruction"] and "兴奋愉悦" in strong["instruction"] and "惊讶意外" in strong["instruction"]
+
+    neutral = build_bude_instruction({"Amusement": 0.6, "Anger": 0.4})
+    assert neutral["label"] == "neutral"
+    assert neutral["reason"] == "neutral_fallback"
+
+    cleaned = sanitize_breeze_instruction("配音指令：“请用略带吐槽且节奏轻快的语气说这句话。”\n原因：语速较快。")
+    assert cleaned == "请用略带吐槽且节奏轻快的语气说这句话。"
+    assert sanitize_breeze_instruction("no chinese here") == "请用中性的语气说这句话。"
+
+    assert _resolve_emotion_instruction({"label": "happy"}) == "请用高兴的语气说这句话。" + MANDARIN_INSTRUCTION
+    assert _resolve_emotion_instruction({"instruction": "请用轻蔑吐槽的语气说这句话"}) == "请用轻蔑吐槽的语气说这句话。" + MANDARIN_INSTRUCTION

@@ -1,6 +1,7 @@
 "use client"
 
 import { useId } from "react"
+import type { BreezeEmotionEngine } from "@/lib/api"
 import { useI18n } from "@/lib/i18n"
 import { SUPPORTED_DIRECTIONS, directionLabelKeys, type Direction } from "@/lib/directions"
 import { Label } from "@/components/ui/label"
@@ -322,6 +323,47 @@ export function TtsModeSelect({ id = "tts-mode", value, onChange }: TtsModeSelec
         </SelectContent>
       </Select>
       <p className="text-xs text-muted-foreground">{desc}</p>
+    </div>
+  )
+}
+
+interface BreezeEmotionEngineSelectProps {
+  id?: string
+  value: BreezeEmotionEngine
+  onChange: (value: BreezeEmotionEngine) => void
+}
+
+/** Breeze 自动情绪识别引擎选择器（兜底渲染器，Schema 未加载时使用）。 */
+export function BreezeEmotionEngineSelect({
+  id = "breeze-emotion-engine",
+  value,
+  onChange,
+}: BreezeEmotionEngineSelectProps) {
+  const { t } = useI18n()
+  const desc =
+    value === "bude_whisper"
+      ? t.home.breezeEmotionEngineBudeWhisperDesc
+      : value === "midashenglm"
+        ? t.home.breezeEmotionEngineMiDashengLMDesc
+        : value === "qwen25_omni"
+          ? t.home.breezeEmotionEngineQwen25OmniDesc
+          : t.home.breezeEmotionEngineEmotion2VecDesc
+  return (
+    <div className="space-y-2">
+      <Label htmlFor={id}>{t.home.breezeEmotionEngineLabel}</Label>
+      <Select value={value} onValueChange={(v) => onChange((v ?? "emotion2vec") as BreezeEmotionEngine)}>
+        <SelectTrigger id={id} className="h-10">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="emotion2vec">{t.home.breezeEmotionEngineEmotion2Vec}</SelectItem>
+          <SelectItem value="bude_whisper">{t.home.breezeEmotionEngineBudeWhisper}</SelectItem>
+          <SelectItem value="midashenglm">{t.home.breezeEmotionEngineMiDashengLM}</SelectItem>
+          <SelectItem value="qwen25_omni">{t.home.breezeEmotionEngineQwen25Omni}</SelectItem>
+        </SelectContent>
+      </Select>
+      <p className="text-xs text-muted-foreground">{desc}</p>
+      <p className="text-xs text-muted-foreground">{t.home.breezeEmotionEngineHint}</p>
     </div>
   )
 }

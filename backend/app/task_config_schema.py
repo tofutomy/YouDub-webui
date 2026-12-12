@@ -32,6 +32,7 @@ DEFAULT_TASK_CONFIG: dict[str, Any] = {
     "merge_short_sentences": True,
     "speaker_diarization": "off",
     "tts_mode": "controllable_clone",
+    "breeze_emotion_engine": "emotion2vec",
     "tts_short_ref_window": True,
     "tts_text_normalize": False,
     "translate_provider_id": "",
@@ -395,6 +396,65 @@ def build_task_config_schema() -> dict[str, Any]:
                             "description": {
                                 "zh": "每句用自己的原声和原文作参考，仅添加标准普通话提示词。用于中文配音，本地权重及产出限研究和非商用。",
                                 "en": "Uses each line’s own source audio and transcript with a standard Mandarin prompt. Local weights and outputs are limited to research and noncommercial use.",
+                            },
+                        },
+                    ],
+                },
+                {
+                    "id": "breeze_emotion_engine",
+                    "key": "breeze_emotion_engine",
+                    "keys": ["breeze_emotion_engine"],
+                    "type": "select",
+                    "scope": "global",
+                    "label": {"zh": "Breeze 自动情绪识别引擎", "en": "Breeze emotion recognition engine"},
+                    "hint": {
+                        "zh": "仅在「Breeze TTS 2 原视频音色 + 自动情绪」模式下生效。",
+                        "en": "Only applies to the Breeze TTS 2 original voice + automatic emotion mode.",
+                    },
+                    "default": "emotion2vec",
+                    "options": [
+                        {
+                            "value": "emotion2vec",
+                            "label": {
+                                "zh": "Emotion2Vec+ Base（默认，7 类基础情绪）",
+                                "en": "Emotion2Vec+ Base (default, 7 basic emotions)",
+                            },
+                            "description": {
+                                "zh": "轻量 CPU 分类，映射 7 种固定基础语气标签。",
+                                "en": "Lightweight CPU classifier mapped to 7 fixed emotion labels.",
+                            },
+                        },
+                        {
+                            "value": "bude_whisper",
+                            "label": {
+                                "zh": "BUD-E Whisper + Empathic-Insight（40 维细情绪 + 强度）",
+                                "en": "BUD-E Whisper + Empathic-Insight (40 fine emotions + intensity)",
+                            },
+                            "description": {
+                                "zh": "Whisper-Small 情感编码器配合 40 维强度专家头，英文原声细腻且极快（约 1GB 显存）。",
+                                "en": "Whisper-Small affect encoder with 40-dimension intensity heads; fast and fine-grained for English speech (~1GB VRAM).",
+                            },
+                        },
+                        {
+                            "value": "midashenglm",
+                            "label": {
+                                "zh": "MiDashengLM-7B（BF16，声学与副语言理解）",
+                                "en": "MiDashengLM-7B (BF16, acoustic & paralinguistic understanding)",
+                            },
+                            "description": {
+                                "zh": "小米 7B 通用音频大模型，变长 5Hz 声学编码，听声扎实、速度快（约 16-18GB 显存）。",
+                                "en": "Xiaomi 7B audio-language model with variable-length 5Hz Dasheng encoding for fast, faithful prosody/paralinguistics (~16-18GB VRAM).",
+                            },
+                        },
+                        {
+                            "value": "qwen25_omni",
+                            "label": {
+                                "zh": "Qwen2.5-Omni-7B Thinker（BF16，音频 + 台词导演词）",
+                                "en": "Qwen2.5-Omni-7B Thinker (BF16, audio + text voice direction)",
+                            },
+                            "description": {
+                                "zh": "仅加载 Thinker 推理端，结合原声、原文与译文直接生成自然中文配音导演指令（约 16-19GB 显存）。",
+                                "en": "Loads Thinker only to combine source audio, transcript, and Chinese line into natural Mandarin voice direction (~16-19GB VRAM).",
                             },
                         },
                     ],

@@ -304,7 +304,14 @@ class PipelineRunner:
 
                 mode = task.get("tts_mode")
                 if is_breeze_mode(mode):
-                    directory = get_breeze_output_dir(session, mode=mode)
+                    from .adapters.breeze_tts import normalize_breeze_emotion_engine
+
+                    emotion_engine = (
+                        normalize_breeze_emotion_engine(task.get("breeze_emotion_engine"))
+                        if mode == "breeze_voice_direction"
+                        else None
+                    )
+                    directory = get_breeze_output_dir(session, mode=mode, emotion_engine=emotion_engine)
                 elif is_indextts_mode(mode):
                     directory = get_indextts_output_dir(session)
                 else:
@@ -674,14 +681,21 @@ class PipelineRunner:
             if any(not str(row.get("speaker", "")).startswith(("spk-", "unknown-")) for row in items):
                 raise ValueError("原视频音色模式需要原声分人结果，请从句子划分阶段重跑。")
         if is_breeze_mode(tts_mode):
-            from .adapters.breeze_tts import generate_tts as generate_breeze
+            from .adapters.breeze_tts import (
+                BREEZE_EMOTION_ENGINE_LABELS,
+                generate_tts as generate_breeze,
+                normalize_breeze_emotion_engine,
+            )
 
+            emotion_engine = normalize_breeze_emotion_engine(task.get("breeze_emotion_engine"))
+            emotion_label = BREEZE_EMOTION_ENGINE_LABELS.get(emotion_engine, emotion_engine)
             voice_mode = ("逐句原声 + 标准普通话" if tts_mode == BREEZE_SENTENCE_MODE
-                          else "固定原声音色，逐句识别情绪")
+                          else f"固定原声音色，逐句识别情绪（{emotion_label}）")
             self.stage_message("tts", f"使用 Breeze TTS 2：{voice_mode}")
             self.artifacts.tts_dir = generate_breeze(
                 translation_file, vocals_dir, session, target_language=source.target_language,
                 speaker_diarization=per_speaker, text_normalize=text_normalize, mode=tts_mode,
+                emotion_engine=emotion_engine,
                 progress_callback=lambda progress, message: self.stage_progress("tts", progress, message),
                 check_cancelled=check_cancelled,
             )

@@ -1,7 +1,7 @@
 "use client"
 
 import type { ReactNode } from "react"
-import type { DubbingEnhanceMode, SpeakerDiarizationMode, StageConfig, Task, TaskConfigSchema, TranslateProvider } from "@/lib/api"
+import type { BreezeEmotionEngine, DubbingEnhanceMode, SpeakerDiarizationMode, StageConfig, Task, TaskConfigSchema, TranslateProvider } from "@/lib/api"
 import {
   AsrModelSelect,
   DirectionSelect,
@@ -12,6 +12,7 @@ import {
   ValidateTranslationCheckbox,
   StopAfterTranslateCheckbox,
   TtsModeSelect,
+  BreezeEmotionEngineSelect,
   TtsShortRefWindowCheckbox,
   TtsTextNormalizeCheckbox,
   AddSubtitlesCheckbox,
@@ -51,6 +52,14 @@ export function normalizeSpeakerDiarizationMode(value: unknown): SpeakerDiarizat
   return "off"
 }
 
+/** 将任务或本地缓存中的 Breeze 自动情绪识别引擎字段规整为合法枚举值。 */
+export function normalizeBreezeEmotionEngine(value: unknown): BreezeEmotionEngine {
+  if (value === "bude_whisper" || value === "midashenglm" || value === "qwen25_omni") {
+    return value
+  }
+  return "emotion2vec"
+}
+
 export const DEFAULT_STAGE_CONFIG: StageConfig = {
   asr_model: "",
   asr_language: DEFAULT_ASR_LANGUAGE,
@@ -64,6 +73,7 @@ export const DEFAULT_STAGE_CONFIG: StageConfig = {
   merge_short_sentences: true,
   speaker_diarization: "off",
   tts_mode: "controllable_clone",
+  breeze_emotion_engine: "emotion2vec",
   tts_short_ref_window: true,
   tts_text_normalize: false,
   translate_provider_id: "",
@@ -89,6 +99,7 @@ export function configFromTask(task: Task, schema?: TaskConfigSchema | null): St
     merge_short_sentences: task.merge_short_sentences !== 0,
     speaker_diarization: normalizeSpeakerDiarizationMode(task.speaker_diarization),
     tts_mode: task.tts_mode || "controllable_clone",
+    breeze_emotion_engine: normalizeBreezeEmotionEngine(task.breeze_emotion_engine),
     tts_short_ref_window: task.tts_short_ref_window !== 0,
     tts_text_normalize: task.tts_text_normalize === 1,
     translate_provider_id: task.translate_provider_id || "",
@@ -267,6 +278,15 @@ export const STAGE_FIELDS: Record<string, StageFieldDef[]> = {
         <TtsModeSelect
           value={config.tts_mode}
           onChange={(v) => onChange({ tts_mode: v })}
+        />
+      ),
+    },
+    {
+      keys: ["breeze_emotion_engine"],
+      render: ({ config, onChange }) => (
+        <BreezeEmotionEngineSelect
+          value={config.breeze_emotion_engine}
+          onChange={(v) => onChange({ breeze_emotion_engine: v })}
         />
       ),
     },

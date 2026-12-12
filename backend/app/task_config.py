@@ -4,6 +4,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
+from .adapters.breeze_tts import BreezeEmotionEngine, normalize_breeze_emotion_engine
 from .adapters.ffmpeg import DubbingEnhanceMode, normalize_dubbing_enhance_mode
 from .adapters.speaker_diarization import SpeakerDiarizationMode, normalize_speaker_diarization_mode
 from .glossary import GlossaryId, parse_custom_terms
@@ -31,6 +32,7 @@ class TaskConfig(BaseModel):
     translate_mode: str | None = None
     validate_translation: bool | None = None
     tts_mode: str | None = None
+    breeze_emotion_engine: BreezeEmotionEngine | None = None
     tts_short_ref_window: bool | None = None
     tts_text_normalize: bool | None = None
     translate_provider_id: str | None = None
@@ -58,6 +60,14 @@ class TaskConfig(BaseModel):
         if value is None:
             return None
         return normalize_speaker_diarization_mode(value, strict=True)
+
+    @field_validator("breeze_emotion_engine", mode="before")
+    @classmethod
+    def validate_breeze_emotion_engine(cls, value: Any) -> BreezeEmotionEngine | None:
+        # 校验并规整 Breeze 自动情绪识别引擎选项
+        if value is None:
+            return None
+        return normalize_breeze_emotion_engine(value, strict=True)
 
     @field_validator("translation_terms")
     @classmethod
@@ -97,6 +107,7 @@ class TaskConfig(BaseModel):
             translate_mode=task.get("translate_mode"),
             validate_translation=bool(task.get("validate_translation")),
             tts_mode=task.get("tts_mode"),
+            breeze_emotion_engine=normalize_breeze_emotion_engine(task.get("breeze_emotion_engine")),
             tts_short_ref_window=task.get("tts_short_ref_window") != 0,
             tts_text_normalize=bool(task.get("tts_text_normalize")),
             translate_provider_id=task.get("translate_provider_id"),

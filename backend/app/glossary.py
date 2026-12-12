@@ -10,6 +10,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal, Mapping, Iterable
 
+from .glossary_refresh import ensure_glossary_fresh
+
 GlossaryId = Literal[
     "auto", "none", "poe1", "poe2", "last_epoch", "diablo4",
     "diablo2", "diablo3", "diablo_immortal", "grim_dawn", "torchlight_infinite", "hero_siege", "slormancer", "titan_quest2", "torchlight2", "chronicon",
@@ -193,6 +195,8 @@ class Glossary:
         self.translation_variants = {}
         self.revision = None
         if selected in _OPTIONS:
+            # 当天首次使用该游戏词库时自动拉取更新；若今日已更新则立即跳过。
+            ensure_glossary_fresh(selected, glossary_dir=GLOSSARY_DIR)
             path = GLOSSARY_DIR / f"{selected}.json"
             stamp = _file_stamp(path)
             if stamp:

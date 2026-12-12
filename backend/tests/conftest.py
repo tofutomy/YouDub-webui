@@ -14,4 +14,5 @@ if str(ROOT) not in sys.path:
 def default_test_device(monkeypatch):
     monkeypatch.setenv("DEVICE", "cpu")
     monkeypatch.setenv("FUNASR_REMOTE_AUTOSTART", "false")
+    monkeypatch.setenv("GLOSSARY_AUTO_REFRESH", "false")
 

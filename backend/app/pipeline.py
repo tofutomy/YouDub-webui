@@ -509,6 +509,23 @@ class PipelineRunner:
                 _save(session / "metadata" / DECISION_FILE, _json.dumps(decision, ensure_ascii=False, indent=2).encode("utf-8"))
             glossary_id = decision["game_id"]
             self.stage_message("asr_fix", f"已选择词表 {glossary_id}（{decision.get('source', 'rules')}，{decision.get('confidence', 'low')}）")
+            if glossary_id and glossary_id not in {"auto", "none"}:
+                from .glossary import GLOSSARY_DIR
+                from .glossary_refresh import ensure_glossary_fresh
+
+                # 触发词表每日按需更新，并在任务阶段信息中展示实际更新进度。
+                refresh_result = ensure_glossary_fresh(
+                    glossary_id,
+                    glossary_dir=GLOSSARY_DIR,
+                    on_start=lambda gid: self.stage_message("asr_fix", f"正在自动更新 {gid} 术语表..."),
+                )
+                if refresh_result.status == "updated":
+                    self.stage_message(
+                        "asr_fix",
+                        f"已更新 {glossary_id} 术语表（{refresh_result.terms} 项译名、{refresh_result.effects} 条效果）",
+                    )
+                elif refresh_result.status == "failed":
+                    self.stage_message("asr_fix", f"{glossary_id} 术语表自动更新失败，已沿用现有词库")
         if source.name == "youtube" and source.asr_language == "en":
             from .adapters.youtube_assets import CAPTION, apply_caption_corrections
 

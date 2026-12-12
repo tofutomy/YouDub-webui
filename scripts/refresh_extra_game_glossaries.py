@@ -12,12 +12,18 @@ from urllib.parse import unquote, urljoin, urlsplit
 from urllib.request import Request, urlopen
 import zlib
 
-from bs4 import BeautifulSoup
-
-from refresh_game_glossaries import Dictionary, Sources, save_pack
+try:
+    from scripts.refresh_game_glossaries import Dictionary, Sources, save_pack
+except ImportError:
+    from refresh_game_glossaries import Dictionary, Sources, save_pack
 
 
 def page(source, url, cache):
+    """延迟加载 BeautifulSoup，避免未安装 bs4 时影响不依赖 HTML 解析的游戏词库。"""
+    try:
+        from bs4 import BeautifulSoup
+    except ModuleNotFoundError as exc:
+        raise ModuleNotFoundError("刷新该游戏词库需要安装 beautifulsoup4（pip install beautifulsoup4）") from exc
     return BeautifulSoup(source.get(url, cache), "html.parser")
 
 
@@ -301,6 +307,27 @@ IMPORTERS = {"diablo2": diablo2, "diablo3": diablo3, "diablo_immortal": diablo_i
              "slormancer": slormancer, "titan_quest2": titan_quest2, "torchlight2": torchlight2, "chronicon": chronicon}
 
 
+def refresh_extra_game(game: str, output_dir: Path, *, source: Sources | None = None) -> dict:
+    """刷新单个扩展游戏词库，完成规范化去重后原子写入目标目录。"""
+    if game not in IMPORTERS:
+        raise ValueError(f"未知扩展游戏词库：{game}")
+    payload = IMPORTERS[game](source or Sources(None)).build()
+    # 跳过只有大小写或引号写法不同、中文却不一致的条目。
+    terms = payload["terms"]
+    normalized = {}
+    for word, translated in terms.items():
+        key = unicodedata.normalize("NFKC", word).casefold().replace("’", "'")
+        normalized.setdefault(key, set()).add(translated)
+    payload["terms"] = {
+        word: translated for word, translated in terms.items()
+        if len(normalized[unicodedata.normalize("NFKC", word).casefold().replace("’", "'")]) == 1
+    }
+    if game == "diablo3":
+        payload["locale"] = "zh-TW"
+    save_pack(output_dir / f"{game}.json", payload)
+    return payload
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("games", nargs="*", help=", ".join(IMPORTERS))
@@ -314,22 +341,9 @@ def main():
     failed = False
     for game in dict.fromkeys(requested):
         try:
-            payload = IMPORTERS[game](source).build()
-            # 跳过只有大小写或引号写法不同、中文却不一致的条目。
-            terms = payload["terms"]
-            normalized = {}
-            for word, translated in terms.items():
-                key = unicodedata.normalize("NFKC", word).casefold().replace("’", "'")
-                normalized.setdefault(key, set()).add(translated)
-            payload["terms"] = {
-                word: translated for word, translated in terms.items()
-                if len(normalized[unicodedata.normalize("NFKC", word).casefold().replace("’", "'")]) == 1
-            }
-            if game == "diablo3":
-                payload["locale"] = "zh-TW"
-            save_pack(args.output_dir / f"{game}.json", payload)
+            payload = refresh_extra_game(game, args.output_dir, source=source)
             print(f"{game}: {len(payload['terms'])} 项术语，{len(payload['effects'])} 条效果", flush=True)
-        except (OSError, ValueError, KeyError, AttributeError, IndexError) as error:
+        except (OSError, ValueError, KeyError, AttributeError, IndexError, ModuleNotFoundError) as error:
             print(f"{game} 刷新失败，保留已有词库：{error}", flush=True)
             failed = True
     return int(failed)

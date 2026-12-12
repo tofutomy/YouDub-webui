@@ -353,12 +353,32 @@ def save_pack(path: Path, payload: dict):
         temporary.unlink(missing_ok=True)
 
 
-def main():
-    import sys
+def get_core_importers():
+    """返回核心游戏词库抓取函数映射，避免模块导入时提前绑定状态。"""
     from functools import partial
 
-    importers = {"poe1": partial(poe, number=1), "poe2": partial(poe, number=2),
-                 "last_epoch": last_epoch, "diablo4": d4}
+    return {
+        "poe1": partial(poe, number=1),
+        "poe2": partial(poe, number=2),
+        "last_epoch": last_epoch,
+        "diablo4": d4,
+    }
+
+
+def refresh_core_game(game: str, output_dir: Path, *, source: Sources | None = None) -> dict:
+    """刷新单个核心游戏词库并原子写入目标目录，返回生成的词库字典。"""
+    importers = get_core_importers()
+    if game not in importers:
+        raise ValueError(f"未知核心游戏词库：{game}")
+    pack = importers[game](source or Sources(None)).build()
+    save_pack(output_dir / f"{game}.json", pack)
+    return pack
+
+
+def main():
+    import sys
+
+    importers = get_core_importers()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("game", nargs="*", metavar="游戏", help="poe1 / poe2 / last_epoch / diablo4，默认全部")
     parser.add_argument("--cache-dir", type=Path, help="可选的原始资料快照目录，已有缓存会被复用")
@@ -371,8 +391,7 @@ def main():
     failed = False
     for game in dict.fromkeys(games):
         try:
-            pack = importers[game](source).build()
-            save_pack(args.output_dir / f"{game}.json", pack)
+            pack = refresh_core_game(game, args.output_dir, source=source)
             print(f"{game}：{len(pack['terms'])} 项译名、{len(pack['effects'])} 条效果", flush=True)
         except (OSError, ValueError, KeyError) as exc:
             print(f"{game} 更新失败，已保留旧词库：{exc}", file=sys.stderr, flush=True)

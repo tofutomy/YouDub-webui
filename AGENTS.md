@@ -164,7 +164,8 @@ download -> separate -> asr -> asr_fix -> translate -> split_audio -> tts -> mer
 - 新建任务或在任务详情的翻译阶段设置选择内置游戏词表。自动模式按原片标题和简介识别游戏。
 - API 的 TaskConfig 支持 `translation_glossary` 和 `translation_terms`。自定义术语一行一组，用制表符或 `=>` 分隔，覆盖对应内置译名。仅在翻译为中文时生效。
 - 游戏词库随代码存放在 `backend/app/glossaries/`，每个游戏一份 JSON。`terms` 和 `effects` 是资料站条目。`fallback_terms` 补充资料站缺项，`overrides` 保留已核对的官方译名，`aliases` 保存缩写和别名。
-- 在仓库根目录运行 `python -B scripts/refresh_game_glossaries.py` 刷新全部资料站条目，或附加游戏 ID 刷新单套。刷新保留人工维护的字段。每套含来源、类别、配对数量和抓取时刻。更新失败时保留已有词库。
+- 在仓库根目录运行 `python -B scripts/refresh_game_glossaries.py` 刷新全部资料站条目，或附加游戏 ID 刷新单套（扩展游戏使用 `scripts/refresh_extra_game_glossaries.py`）。刷新保留人工维护的字段。每套含来源、类别、配对数量和抓取时刻。更新失败时保留已有词库。
+- 词库默认开启每日按需自动更新（`GLOSSARY_AUTO_REFRESH=true`，见 `backend/app/glossary_refresh.py`）：每天当某款游戏的内置术语表首次被触发使用时，会自动更新并热加载新版；按本机日期判定今日已更新过则跳过不再重复抓取，抓取失败时保留旧词库且短时冷却不阻塞任务。
 - 扩展词库的译名和效果只来源于资料站、公开结构化数据或同版本的游戏本地化表。字幕只用于检索。已生成的字幕要应用新词库，请清理翻译阶段结果并重跑相关下游阶段。
 
 ## 字幕选项

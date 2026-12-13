@@ -446,15 +446,15 @@ def _classify_bude_whisper(
     return results
 
 
-# BUD-E-Whisper V1.2 英文描述中的情绪词典（按长短语优先匹配，返回统一键名与中文描述）
+# BUD-E-Whisper V1.2 / MiDashengLM 英文描述中的情绪词典（按长短语优先匹配，措辞保持自然克制）
 _V12_EMOTION_PATTERNS: tuple[tuple[str, str, str], ...] = (
-    ("anger", "愤怒威严", r"\b(?:anger|angry|furious|wrath|rage|hostility|hostile)\b"),
+    ("anger", "愤怒", r"\b(?:anger|angry|furious|wrath|rage|hostility|hostile)\b"),
     ("contempt", "轻蔑嘲讽", r"\b(?:contempt|scorn(?:ful)?|disdain|sarcasm|sarcastic|mocking)\b"),
     ("disgust", "厌恶嫌弃", r"\b(?:disgust|disgusted|revulsion|loathing)\b"),
-    ("elation", "兴奋激动", r"\b(?:elation|elated|excitement|excited|ecstasy|euphoria|exhilarat\w+)\b"),
-    ("triumph", "得意振奋", r"\b(?:triumph(?:ant)?|victorious)\b"),
-    ("pride", "自豪笃定", r"\b(?:pride|proud|confident)\b"),
-    ("hope", "充满热情与期待", r"\b(?:enthusiasm|enthusiastic|optimism|optimistic|hope(?:ful)?)\b"),
+    ("elation", "兴奋热情", r"\b(?:elation|elated|excitement|excited|ecstasy|euphoria|exhilarat\w+)\b"),
+    ("triumph", "振奋得意", r"\b(?:triumph(?:ant)?|victorious)\b"),
+    ("pride", "自信笃定", r"\b(?:pride|proud|confident)\b"),
+    ("hope", "充满期待", r"\b(?:enthusiasm|enthusiastic|optimism|optimistic|hope(?:ful)?)\b"),
     ("amusement", "轻松逗趣、带点笑意", r"\b(?:amusement|amused|playful|humorous|laughter|laughing|chuckl\w+)\b"),
     ("surprise", "惊讶意外", r"\b(?:astonishment|astonished|surprise|surprised|shock(?:ed)?|amazed|amazement)\b"),
     ("awe", "惊叹震撼", r"\b(?:awe|awestruck|wonder)\b"),
@@ -463,7 +463,7 @@ _V12_EMOTION_PATTERNS: tuple[tuple[str, str, str], ...] = (
     ("helplessness", "无奈无助", r"\b(?:helplessness|helpless|resigned|defeated)\b"),
     ("fear", "恐惧紧张", r"\b(?:fear(?:ful)?|terror|panic|frightened|dread)\b"),
     ("distress", "焦急紧张", r"\b(?:distress(?:ed)?|anxiety|anxious|urgent|urgency|tense|tension)\b"),
-    ("frustration", "烦躁不满", r"\b(?:frustrat\w+|irritat\w+|impatience|impatient|annoy\w+|bitterness|bitter)\b"),
+    ("frustration", "沮丧不满", r"\b(?:frustrat\w+|irritat\w+|impatience|impatient|annoy\w+|bitterness|bitter)\b"),
     ("confusion", "疑惑不解", r"\b(?:confusion|confused|puzzled|bewildered|perplexed)\b"),
     ("doubt", "怀疑质疑", r"\b(?:doubt(?:ful)?|skeptic\w+|hesitant|hesitation|uncertain\w*)\b"),
     ("relief", "松了口气、释然", r"\b(?:relief|relieved)\b"),
@@ -476,7 +476,15 @@ _V12_EMOTION_PATTERNS: tuple[tuple[str, str, str], ...] = (
     ("pain", "痛苦吃力", r"\b(?:pain(?:ful)?|agony|suffering)\b"),
 )
 
-_V12_NEGATION_RE = re.compile(r"\b(?:no|not|without|lack(?:ing)?|devoid of|free of)\s+(?:\w+\s+){0,2}$", re.IGNORECASE)
+# 紧邻否定（如 no anger / not excited）与同分句长距离否定（如 lacks the usual inflection that would suggest excitement）
+_V12_NEGATION_RE = re.compile(r"\b(?:no|not|without|lack(?:s|ing|ed)?|devoid of|free of)\s+(?:\w+\s+){0,3}$", re.IGNORECASE)
+_V12_CLAUSE_NEGATION_RE = re.compile(
+    r"\b(?:lack(?:s|ing|ed)?|without|devoid of|free of|instead of|rather than|fails? to|"
+    r"does(?:n't| not)|did(?:n't| not)|do(?:n't| not)|cannot|can't|never|hardly|barely|"
+    r"no signs? of|no sense of|no hint of|no trace of|absent|minimal)\b",
+    re.IGNORECASE,
+)
+_V12_CLAUSE_BOUNDARY_RE = re.compile(r"(?:[.?!;\n]|,\s*(?:but|yet|however|while|although)\b)", re.IGNORECASE)
 _V12_STRONG_RE = re.compile(
     r"\b(?:strong|intense|high|deep|pronounced|overwhelming|powerful|heavy|marked|vivid|passionate)\b", re.IGNORECASE
 )
@@ -491,13 +499,20 @@ _V12_SHIFT_SPLIT_RE = re.compile(
 
 
 def _extract_v12_emotions(segment: str) -> list[tuple[str, str, float]]:
-    """从 V1.2 描述片段中抽取带强度权重的情绪列表。"""
+    """从英文音频描述片段中抽取带强度权重的情绪列表，并过滤紧邻及同分句长距离否定。"""
     found: dict[str, tuple[str, float]] = {}
     for key, zh_label, pattern in _V12_EMOTION_PATTERNS:
         best = 0.0
         for match in re.finditer(pattern, segment, re.IGNORECASE):
             left = segment[max(0, match.start() - 48):match.start()]
             if _V12_NEGATION_RE.search(left):
+                continue
+            # 回溯到当前句子/转折分句起点，拦截如 "lacks ... that would suggest excitement" 的长距离否定
+            clause_start = 0
+            for sep in _V12_CLAUSE_BOUNDARY_RE.finditer(segment, 0, match.start()):
+                clause_start = sep.end()
+            preceding_clause = segment[clause_start:match.start()]
+            if _V12_CLAUSE_NEGATION_RE.search(preceding_clause):
                 continue
             window = segment[max(0, match.start() - 36):min(len(segment), match.end() + 18)]
             if _V12_STRONG_RE.search(window):
@@ -586,12 +601,13 @@ def parse_bude_v12_caption(caption: str) -> dict[str, Any]:
 
     primary_list = init_emotions or shift_emotions
     top_key, top_zh, top_w = primary_list[0]
-    degree = "强烈" if top_w >= 2.8 else ("明显" if top_w >= 1.9 else "略带")
+    # 使用克制自然的中文强度副词，避免“强烈”导致 Breeze 在解说场景用力过猛
+    degree = "明显" if top_w >= 2.8 else ("比较" if top_w >= 1.9 else "略带")
     phrase = f"{degree}{top_zh}"
 
     # 若存在同段次高且语义不同的情绪，做轻量组合
     if len(primary_list) >= 2 and primary_list[1][2] >= 1.8 and primary_list[1][1] != top_zh:
-        phrase += f"、夹带{primary_list[1][1]}"
+        phrase += f"、带点{primary_list[1][1]}"
 
     # 融入说话风格与语速特征（最多取 1 个最核心提示，保持指令干练）
     if style_cues:
@@ -605,7 +621,7 @@ def parse_bude_v12_caption(caption: str) -> dict[str, Any]:
             shift_note = f"，后半句转为{shift_zh}"
 
     instruction = f"请用{phrase}{shift_note}的语气说这句话。"
-    if len(instruction) > 46:
+    if len(instruction) > 42:
         instruction = f"请用{phrase}的语气说这句话。"
 
     return {
@@ -758,11 +774,12 @@ def parse_midasheng_caption(caption: str) -> dict[str, Any]:
         }
 
     top_key, top_zh, top_w = emotions[0]
-    degree = "强烈" if top_w >= 2.8 else ("明显" if top_w >= 1.9 else "略带")
+    # 使用自然克制的中文强度档位，避免过度戏剧化
+    degree = "明显" if top_w >= 2.8 else ("比较" if top_w >= 1.9 else "略带")
     phrase = f"{degree}{top_zh}"
 
     if len(emotions) >= 2 and emotions[1][2] >= 1.6 and emotions[1][1] != top_zh:
-        phrase += f"、夹带{emotions[1][1]}"
+        phrase += f"、带点{emotions[1][1]}"
 
     # 优先挑选最具表现力的风格短语（如尖锐犀利、直接有力、语速较快/偏慢）
     extra_cues = [c for c in style_cues if c != "平静沉稳" and c not in phrase]
@@ -770,7 +787,7 @@ def parse_midasheng_caption(caption: str) -> dict[str, Any]:
         phrase += f"且{'、'.join(extra_cues[:2])}"
 
     instruction = f"请用{phrase}的语气说这句话。"
-    if len(instruction) > 46 and extra_cues:
+    if len(instruction) > 42 and extra_cues:
         phrase_short = f"{degree}{top_zh}且{extra_cues[0]}"
         instruction = f"请用{phrase_short}的语气说这句话。"
 
@@ -934,6 +951,17 @@ def _classify_qwen25_omni(
         "You are Qwen, a virtual human developed by the Qwen Team, Alibaba Group, "
         "capable of perceiving auditory and visual inputs, as well as generating text and speech."
     )
+    # 显式传入 <|im_end|> 等终止符，避免 Qwen2.5-Omni 生成完首句指令后继续自问自答拖慢速度
+    eos_ids = sorted({
+        tid
+        for tid in (
+            tokenizer.eos_token_id,
+            tokenizer.convert_tokens_to_ids("<|im_end|>"),
+            tokenizer.convert_tokens_to_ids("<|endoftext|>"),
+        )
+        if isinstance(tid, int) and tid >= 0
+    })
+    eos_token_id = eos_ids if eos_ids else None
     batch_size = 4 if device == "cuda" else 1
     with torch.inference_mode():
         for start in range(0, len(valid_jobs), batch_size):
@@ -976,8 +1004,11 @@ def _classify_qwen25_omni(
             prompt_len = inputs["input_ids"].shape[1]
             generated = model.generate(
                 **inputs,
-                max_new_tokens=60,
+                max_new_tokens=48,
                 do_sample=False,
+                eos_token_id=eos_token_id,
+                stop_strings=["\nHuman:", "。\n"],
+                tokenizer=tokenizer,
                 pad_token_id=tokenizer.pad_token_id or tokenizer.eos_token_id,
             )
             new_tokens = generated[:, prompt_len:]

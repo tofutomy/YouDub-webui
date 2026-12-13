@@ -101,7 +101,16 @@ def test_bude_instruction_builder_and_llm_sanitizer():
         "As the recording progresses, the emotional tone shifts to strong pride."
     )
     assert v12["label"] == "elation"
-    assert "强烈兴奋激动" in v12["instruction"] and "语速较快" in v12["instruction"] and "自豪笃定" in v12["instruction"]
+    assert "明显兴奋热情" in v12["instruction"] and "语速较快" in v12["instruction"] and "自信笃定" in v12["instruction"]
+    assert "强烈" not in v12["instruction"]
+
+    # 长距离否定不应误提取出被否定的兴奋/热情情绪
+    mi_neg = parse_midasheng_caption(
+        "The speaker's emotion is one of disappointment and frustration, as indicated by the slightly low pitch. "
+        "The tone is flat and lacks the usual inflection that would suggest excitement or enthusiasm."
+    )
+    assert mi_neg["label"] == "disappointment"
+    assert "兴奋" not in mi_neg["instruction"] and "失望惋惜" in mi_neg["instruction"]
 
     mi = parse_midasheng_caption(
         "The speaker exhibits a disgusted emotion, with a sharp and cutting tone. "

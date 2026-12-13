@@ -54,7 +54,12 @@ export function normalizeSpeakerDiarizationMode(value: unknown): SpeakerDiarizat
 
 /** 将任务或本地缓存中的 Breeze 自动情绪识别引擎字段规整为合法枚举值。 */
 export function normalizeBreezeEmotionEngine(value: unknown): BreezeEmotionEngine {
-  if (value === "bude_whisper" || value === "midashenglm" || value === "qwen25_omni") {
+  if (
+    value === "bude_whisper" ||
+    value === "bude_whisper_v12" ||
+    value === "midashenglm" ||
+    value === "qwen25_omni"
+  ) {
     return value
   }
   return "emotion2vec"

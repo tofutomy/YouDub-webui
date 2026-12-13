@@ -427,12 +427,23 @@ def build_task_config_schema() -> dict[str, Any]:
                         {
                             "value": "bude_whisper",
                             "label": {
-                                "zh": "BUD-E Whisper + Empathic-Insight（40 维细情绪 + 强度）",
-                                "en": "BUD-E Whisper + Empathic-Insight (40 fine emotions + intensity)",
+                                "zh": "BUD-E Whisper V1.0 + Empathic-Insight（40 维细情绪 + 强度）",
+                                "en": "BUD-E Whisper V1.0 + Empathic-Insight (40 fine emotions + intensity)",
                             },
                             "description": {
-                                "zh": "Whisper-Small 情感编码器配合 40 维强度专家头，英文原声细腻且极快（约 1GB 显存）。",
-                                "en": "Whisper-Small affect encoder with 40-dimension intensity heads; fast and fine-grained for English speech (~1GB VRAM).",
+                                "zh": "Whisper-Small 情感编码器配合 40 维强度专家头，英文原声细腻（约 1GB 显存）。",
+                                "en": "Whisper-Small affect encoder with 40-dimension intensity heads; fine-grained for English speech (~1GB VRAM).",
+                            },
+                        },
+                        {
+                            "value": "bude_whisper_v12",
+                            "label": {
+                                "zh": "BUD-E Whisper V1.2（情绪 + 风格 + 起伏，极快）",
+                                "en": "BUD-E Whisper V1.2 (emotion + style + temporal, fast)",
+                            },
+                            "description": {
+                                "zh": "单模型 0.9GB 直接解析原声情绪、语速风格与句内起伏（忽略音色避免干扰克隆），速度极快。",
+                                "en": "Single ~0.9GB model extracting emotion, delivery style, and temporal shifts without fighting cloned timbre.",
                             },
                         },
                         {

@@ -21,7 +21,12 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parents[2] / "scripts")
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
-from breeze_emotion_engines import build_bude_instruction, sanitize_breeze_instruction
+from breeze_emotion_engines import (
+    build_bude_instruction,
+    parse_bude_v12_caption,
+    parse_midasheng_caption,
+    sanitize_breeze_instruction,
+)
 from breeze_tts_worker import MANDARIN_INSTRUCTION, _resolve_emotion_instruction
 
 
@@ -57,6 +62,7 @@ def test_breeze_emotion_engine_normalization_and_cache_check(tmp_path):
     assert normalize_breeze_emotion_engine(None) == "emotion2vec"
     assert normalize_breeze_emotion_engine("") == "emotion2vec"
     assert normalize_breeze_emotion_engine("BUDE_WHISPER") == "bude_whisper"
+    assert normalize_breeze_emotion_engine("bude_whisper_v12", strict=True) == "bude_whisper_v12"
     assert normalize_breeze_emotion_engine("midashenglm", strict=True) == "midashenglm"
     assert normalize_breeze_emotion_engine("qwen25_omni", strict=True) == "qwen25_omni"
     with pytest.raises(ValueError):
@@ -87,3 +93,25 @@ def test_bude_instruction_builder_and_llm_sanitizer():
 
     assert _resolve_emotion_instruction({"label": "happy"}) == "请用高兴的语气说这句话。" + MANDARIN_INSTRUCTION
     assert _resolve_emotion_instruction({"instruction": "请用轻蔑吐槽的语气说这句话"}) == "请用轻蔑吐槽的语气说这句话。" + MANDARIN_INSTRUCTION
+
+    v12 = parse_bude_v12_caption(
+        "The speaker's voice is a deep male baritone with no anger.\n\n"
+        "Initially, the speaker conveys strong elation and moderate interest. "
+        "The delivery is fast-paced, with a high, dynamic pitch range. "
+        "As the recording progresses, the emotional tone shifts to strong pride."
+    )
+    assert v12["label"] == "elation"
+    assert "强烈兴奋激动" in v12["instruction"] and "语速较快" in v12["instruction"] and "自豪笃定" in v12["instruction"]
+
+    mi = parse_midasheng_caption(
+        "The speaker exhibits a disgusted emotion, with a sharp and cutting tone. "
+        "Her speaking style is direct and forceful, with a moderate pace."
+    )
+    assert mi["label"] == "disgust"
+    assert "厌恶嫌弃" in mi["instruction"] and "尖锐犀利" in mi["instruction"]
+
+    mi_auth = parse_midasheng_caption(
+        "The speaker exhibits a calm and composed emotion. The speaking style is formal and authoritative."
+    )
+    assert mi_auth["label"] == "authoritative"
+    assert "沉稳威严" in mi_auth["instruction"]

@@ -343,11 +343,13 @@ export function BreezeEmotionEngineSelect({
   const desc =
     value === "bude_whisper"
       ? t.home.breezeEmotionEngineBudeWhisperDesc
-      : value === "midashenglm"
-        ? t.home.breezeEmotionEngineMiDashengLMDesc
-        : value === "qwen25_omni"
-          ? t.home.breezeEmotionEngineQwen25OmniDesc
-          : t.home.breezeEmotionEngineEmotion2VecDesc
+      : value === "bude_whisper_v12"
+        ? t.home.breezeEmotionEngineBudeWhisperV12Desc
+        : value === "midashenglm"
+          ? t.home.breezeEmotionEngineMiDashengLMDesc
+          : value === "qwen25_omni"
+            ? t.home.breezeEmotionEngineQwen25OmniDesc
+            : t.home.breezeEmotionEngineEmotion2VecDesc
   return (
     <div className="space-y-2">
       <Label htmlFor={id}>{t.home.breezeEmotionEngineLabel}</Label>
@@ -358,6 +360,7 @@ export function BreezeEmotionEngineSelect({
         <SelectContent>
           <SelectItem value="emotion2vec">{t.home.breezeEmotionEngineEmotion2Vec}</SelectItem>
           <SelectItem value="bude_whisper">{t.home.breezeEmotionEngineBudeWhisper}</SelectItem>
+          <SelectItem value="bude_whisper_v12">{t.home.breezeEmotionEngineBudeWhisperV12}</SelectItem>
           <SelectItem value="midashenglm">{t.home.breezeEmotionEngineMiDashengLM}</SelectItem>
           <SelectItem value="qwen25_omni">{t.home.breezeEmotionEngineQwen25Omni}</SelectItem>
         </SelectContent>

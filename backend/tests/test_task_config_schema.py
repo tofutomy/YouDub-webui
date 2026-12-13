@@ -68,7 +68,7 @@ def test_schema_covers_all_task_config_fields_and_dynamic_options(monkeypatch, t
     assert by_id["breeze_emotion_engine"]["type"] == "select"
     assert by_id["breeze_emotion_engine"]["default"] == "emotion2vec"
     breeze_engines = [opt["value"] for opt in by_id["breeze_emotion_engine"]["options"]]
-    assert breeze_engines == ["emotion2vec", "bude_whisper", "midashenglm", "qwen25_omni"]
+    assert breeze_engines == ["emotion2vec", "bude_whisper", "bude_whisper_v12", "midashenglm", "qwen25_omni"]
     assert by_id["add_subtitles"]["scope"] == "global"
     assert by_id["enhance_dubbing_audio"]["scope"] == "global"
     assert by_id["enhance_dubbing_audio"]["type"] == "select"
@@ -188,8 +188,8 @@ def test_validate_task_config_endpoint(monkeypatch, tmp_path):
     )
     assert bad_diar.status_code == 422
 
-    # Breeze 自动情绪识别引擎支持 4 个合法枚举并拦截非法值
-    for engine in ("emotion2vec", "bude_whisper", "midashenglm", "qwen25_omni"):
+    # Breeze 自动情绪识别引擎支持 5 个合法枚举并拦截非法值
+    for engine in ("emotion2vec", "bude_whisper", "bude_whisper_v12", "midashenglm", "qwen25_omni"):
         resp_engine = client.post("/api/task-config/validate", json={"breeze_emotion_engine": engine})
         assert resp_engine.status_code == 200
         assert resp_engine.json()["config"]["breeze_emotion_engine"] == engine

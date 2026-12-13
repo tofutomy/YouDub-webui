@@ -20,8 +20,8 @@ from .youtube_assets import _save
 BREEZE_TTS_MODE = "breeze_voice_direction"
 BREEZE_SENTENCE_MODE = "breeze_sentence_reference"
 DEFAULT_BREEZE_EMOTION_ENGINE = "emotion2vec"
-BREEZE_EMOTION_ENGINES = ("emotion2vec", "bude_whisper", "midashenglm", "qwen25_omni")
-BreezeEmotionEngine = Literal["emotion2vec", "bude_whisper", "midashenglm", "qwen25_omni"]
+BREEZE_EMOTION_ENGINES = ("emotion2vec", "bude_whisper", "bude_whisper_v12", "midashenglm", "qwen25_omni")
+BreezeEmotionEngine = Literal["emotion2vec", "bude_whisper", "bude_whisper_v12", "midashenglm", "qwen25_omni"]
 _WORKER_IDLE_SECONDS = 600
 _RUN_NAME = re.compile(r"breeze-[0-9a-f]{20}")
 _PERCENT = re.compile(r"(?<![A-Za-z0-9_.])([0-9]+)(?:\.([0-9]+))?[ \t]*[%％]")
@@ -30,7 +30,8 @@ _DIGITS = "零一二三四五六七八九"
 # 情绪识别引擎展示名与默认本地目录配置
 BREEZE_EMOTION_ENGINE_LABELS: dict[str, str] = {
     "emotion2vec": "Emotion2Vec+ Base",
-    "bude_whisper": "BUD-E Whisper + Empathic-Insight",
+    "bude_whisper": "BUD-E Whisper V1.0 + Empathic-Insight",
+    "bude_whisper_v12": "BUD-E Whisper V1.2 (情绪/风格/起伏)",
     "midashenglm": "MiDashengLM-7B (BF16)",
     "qwen25_omni": "Qwen2.5-Omni-7B Thinker (BF16)",
 }
@@ -143,6 +144,17 @@ def _resolve_emotion_runtime(runtime: Path, engine: BreezeEmotionEngine) -> tupl
             *head_files,
         )
         return {"encoder": str(encoder_dir), "heads": str(heads_dir)}, files
+
+    if engine == "bude_whisper_v12":
+        model_dir = Path(
+            os.getenv("BREEZE_BUDE_WHISPER_V12_DIR") or runtime / "bude-whisper-v1.2"
+        ).expanduser().resolve()
+        files = (
+            model_dir / "config.json",
+            model_dir / "preprocessor_config.json",
+            *_collect_hf_weight_files(model_dir),
+        )
+        return {"model": str(model_dir)}, files
 
     if engine == "midashenglm":
         model_dir = Path(

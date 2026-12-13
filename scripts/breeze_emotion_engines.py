@@ -446,19 +446,349 @@ def _classify_bude_whisper(
     return results
 
 
-_MIDASHENG_PROMPT = (
-    "请仔细聆听这段人声的语调起伏、情感色彩、语速快慢、声音能量和副语言特征"
-    "（如兴奋、惊讶、强调、笑意、吐槽、急促、沉稳讲解等），"
-    "然后用一句简洁的中文配音导演指令说明应该怎么念这句话。"
-    "请具体写出真实听到的情绪、强弱和语速节奏，不要敷衍地一律写成中性；"
-    "直接输出一句以“请用”开头、14 到 32 个汉字以内的中文指令，不要解释或复述台词。"
+# BUD-E-Whisper V1.2 英文描述中的情绪词典（按长短语优先匹配，返回统一键名与中文描述）
+_V12_EMOTION_PATTERNS: tuple[tuple[str, str, str], ...] = (
+    ("anger", "愤怒威严", r"\b(?:anger|angry|furious|wrath|rage|hostility|hostile)\b"),
+    ("contempt", "轻蔑嘲讽", r"\b(?:contempt|scorn(?:ful)?|disdain|sarcasm|sarcastic|mocking)\b"),
+    ("disgust", "厌恶嫌弃", r"\b(?:disgust|disgusted|revulsion|loathing)\b"),
+    ("elation", "兴奋激动", r"\b(?:elation|elated|excitement|excited|ecstasy|euphoria|exhilarat\w+)\b"),
+    ("triumph", "得意振奋", r"\b(?:triumph(?:ant)?|victorious)\b"),
+    ("pride", "自豪笃定", r"\b(?:pride|proud|confident)\b"),
+    ("hope", "充满热情与期待", r"\b(?:enthusiasm|enthusiastic|optimism|optimistic|hope(?:ful)?)\b"),
+    ("amusement", "轻松逗趣、带点笑意", r"\b(?:amusement|amused|playful|humorous|laughter|laughing|chuckl\w+)\b"),
+    ("surprise", "惊讶意外", r"\b(?:astonishment|astonished|surprise|surprised|shock(?:ed)?|amazed|amazement)\b"),
+    ("awe", "惊叹震撼", r"\b(?:awe|awestruck|wonder)\b"),
+    ("disappointment", "失望惋惜", r"\b(?:disappointment|disappointed|regret(?:ful)?|letdown)\b"),
+    ("sadness", "难过低落", r"\b(?:sadness|sad|somber|sorrow(?:ful)?|melanchol\w+|grief)\b"),
+    ("helplessness", "无奈无助", r"\b(?:helplessness|helpless|resigned|defeated)\b"),
+    ("fear", "恐惧紧张", r"\b(?:fear(?:ful)?|terror|panic|frightened|dread)\b"),
+    ("distress", "焦急紧张", r"\b(?:distress(?:ed)?|anxiety|anxious|urgent|urgency|tense|tension)\b"),
+    ("frustration", "烦躁不满", r"\b(?:frustrat\w+|irritat\w+|impatience|impatient|annoy\w+|bitterness|bitter)\b"),
+    ("confusion", "疑惑不解", r"\b(?:confusion|confused|puzzled|bewildered|perplexed)\b"),
+    ("doubt", "怀疑质疑", r"\b(?:doubt(?:ful)?|skeptic\w+|hesitant|hesitation|uncertain\w*)\b"),
+    ("relief", "松了口气、释然", r"\b(?:relief|relieved)\b"),
+    ("teasing", "调侃打趣", r"\b(?:teasing|banter)\b"),
+    ("interest", "兴致勃勃", r"\b(?:interest(?:ed)?|curiosity|curious|intrigu\w+)\b"),
+    ("contemplation", "思索沉稳", r"\b(?:contemplat\w+|thoughtful|reflective|pensive)\b"),
+    ("concentration", "专注严肃", r"\b(?:concentrat\w+|focused|serious|determined|determination|stern|commanding)\b"),
+    ("contentment", "平和满足", r"\b(?:contentment|content|satisfied|satisfaction|warmth|affection(?:ate)?)\b"),
+    ("fatigue", "疲惫乏力", r"\b(?:fatigue|exhausted|exhaustion|tired(?:ness)?|weary)\b"),
+    ("pain", "痛苦吃力", r"\b(?:pain(?:ful)?|agony|suffering)\b"),
 )
+
+_V12_NEGATION_RE = re.compile(r"\b(?:no|not|without|lack(?:ing)?|devoid of|free of)\s+(?:\w+\s+){0,2}$", re.IGNORECASE)
+_V12_STRONG_RE = re.compile(
+    r"\b(?:strong|intense|high|deep|pronounced|overwhelming|powerful|heavy|marked|vivid|passionate)\b", re.IGNORECASE
+)
+_V12_MODERATE_RE = re.compile(r"\b(?:moderate|clear|notable|noticeable|distinct|evident|steady)\b", re.IGNORECASE)
+_V12_MILD_RE = re.compile(
+    r"\b(?:slight|subtle|mild|touch of|hint of|lingering|gentle|soft|somewhat|faint|subdued)\b", re.IGNORECASE
+)
+_V12_SHIFT_SPLIT_RE = re.compile(
+    r"(?:as the (?:recording|audio|clip|speech) progresses|the second half|toward(?:s)? the end|later in the (?:recording|clip))",
+    re.IGNORECASE,
+)
+
+
+def _extract_v12_emotions(segment: str) -> list[tuple[str, str, float]]:
+    """从 V1.2 描述片段中抽取带强度权重的情绪列表。"""
+    found: dict[str, tuple[str, float]] = {}
+    for key, zh_label, pattern in _V12_EMOTION_PATTERNS:
+        best = 0.0
+        for match in re.finditer(pattern, segment, re.IGNORECASE):
+            left = segment[max(0, match.start() - 48):match.start()]
+            if _V12_NEGATION_RE.search(left):
+                continue
+            window = segment[max(0, match.start() - 36):min(len(segment), match.end() + 18)]
+            if _V12_STRONG_RE.search(window):
+                weight = 3.0
+            elif _V12_MODERATE_RE.search(window):
+                weight = 2.0
+            elif _V12_MILD_RE.search(window):
+                weight = 1.2
+            else:
+                weight = 1.6
+            if weight > best:
+                best = weight
+        if best > 0.0:
+            found[key] = (zh_label, best)
+    # 按强度降序，同权重保留词典优先顺序（具体情绪优于泛化情绪）
+    ordered = sorted(found.items(), key=lambda item: item[1][1], reverse=True)
+    return [(key, zh, score) for key, (zh, score) in ordered]
+
+
+def _extract_v12_style_cues(segment: str) -> list[str]:
+    """从 V1.2 描述片段中抽取语速、能量与表达风格提示（忽略音色与录音质量）。"""
+    cues: list[str] = []
+    low = segment.lower()
+    if re.search(r"\b(?:fast[- ]paced|fast tempo|rapid|quick(?:er)? pace|brisk)\b", low):
+        cues.append("语速较快")
+    elif re.search(r"\b(?:slow[- ]paced|slow tempo|measured pace|deliberate pace|unhurried)\b", low):
+        cues.append("语速偏慢")
+
+    if re.search(r"\b(?:loud(?:er)?|forceful|commanding|booming|shouting|yelling|intense volume)\b", low):
+        cues.append("音量饱满有力")
+    elif re.search(r"\b(?:whisper\w*|hushed|quiet delivery|soft volume|low volume)\b", low):
+        cues.append("压低声音轻柔")
+    elif re.search(r"\b(?:high,\s*dynamic pitch|dynamic pitch range|highly expressive|energetic)\b", low):
+        cues.append("语调起伏明显")
+    elif re.search(r"\b(?:calm and controlled|subdued|composed|steady and calm)\b", low):
+        cues.append("沉稳克制")
+    return cues[:2]
+
+
+def parse_bude_v12_caption(caption: str) -> dict[str, Any]:
+    """解析 BUD-E-Whisper V1.2 英文音频描述，仅提取情绪、说话风格与句内起伏生成中文导演词。"""
+    text = (caption or "").strip()
+    if not text:
+        return {
+            "engine": "bude_whisper_v12",
+            "label": "neutral",
+            "instruction": DEFAULT_NEUTRAL_INSTRUCTION,
+            "raw_caption": "",
+            "reason": "neutral_fallback",
+        }
+
+    # 第一段通常描述录音质量与音色（Timbre），为避免干扰原声克隆仅解析第二段及之后
+    paragraphs = [p.strip() for p in re.split(r"\r?\n\s*\r?\n", text) if p.strip()]
+    focus = "\n".join(paragraphs[1:]) if len(paragraphs) >= 2 else text
+    if len(paragraphs) == 1:
+        marker = re.search(r"\b(?:Initially|The speaker conveys|The emotional)\b", focus)
+        if marker:
+            focus = focus[marker.start():]
+
+    parts = _V12_SHIFT_SPLIT_RE.split(focus, maxsplit=1)
+    initial_part = parts[0]
+    shift_part = parts[1] if len(parts) > 1 else ""
+
+    init_emotions = _extract_v12_emotions(initial_part)
+    shift_emotions = _extract_v12_emotions(shift_part) if shift_part else []
+    style_cues = _extract_v12_style_cues(focus)
+
+    if not init_emotions and not shift_emotions:
+        if style_cues:
+            instruction = f"请用{'、'.join(style_cues)}的中性语气说这句话。"
+            return {
+                "engine": "bude_whisper_v12",
+                "label": "neutral",
+                "instruction": instruction,
+                "raw_caption": text,
+                "style_cues": style_cues,
+                "reason": "generated",
+            }
+        return {
+            "engine": "bude_whisper_v12",
+            "label": "neutral",
+            "instruction": DEFAULT_NEUTRAL_INSTRUCTION,
+            "raw_caption": text,
+            "reason": "neutral_fallback",
+        }
+
+    primary_list = init_emotions or shift_emotions
+    top_key, top_zh, top_w = primary_list[0]
+    degree = "强烈" if top_w >= 2.8 else ("明显" if top_w >= 1.9 else "略带")
+    phrase = f"{degree}{top_zh}"
+
+    # 若存在同段次高且语义不同的情绪，做轻量组合
+    if len(primary_list) >= 2 and primary_list[1][2] >= 1.8 and primary_list[1][1] != top_zh:
+        phrase += f"、夹带{primary_list[1][1]}"
+
+    # 融入说话风格与语速特征（最多取 1 个最核心提示，保持指令干练）
+    if style_cues:
+        phrase += f"且{style_cues[0]}"
+
+    # 若后半句出现与前半句不同的显著情绪转折，补充句内起伏提示
+    shift_note = ""
+    if init_emotions and shift_emotions:
+        shift_key, shift_zh, shift_w = shift_emotions[0]
+        if shift_key != top_key and shift_w >= 1.6 and shift_zh != top_zh:
+            shift_note = f"，后半句转为{shift_zh}"
+
+    instruction = f"请用{phrase}{shift_note}的语气说这句话。"
+    if len(instruction) > 46:
+        instruction = f"请用{phrase}的语气说这句话。"
+
+    return {
+        "engine": "bude_whisper_v12",
+        "label": top_key,
+        "instruction": instruction,
+        "raw_caption": text,
+        "emotions": [k for k, _, _ in primary_list[:4]],
+        "shift_emotions": [k for k, _, _ in shift_emotions[:2]],
+        "style_cues": style_cues,
+        "reason": "generated",
+    }
+
+
+def _classify_bude_whisper_v12(
+    jobs: list[dict], models: dict[str, str], progress: Path
+) -> dict[str, dict[str, Any]]:
+    """使用 BUD-E-Whisper V1.2 生成音频描述并提取情绪、风格与起伏指令。"""
+    import soundfile as sf
+    import torch
+    from transformers import WhisperForConditionalGeneration, WhisperProcessor
+
+    model_dir = Path(models["model"])
+    results: dict[str, dict[str, Any]] = {}
+    valid_jobs: list[dict] = []
+    for job in jobs:
+        if not job["text"]:
+            continue
+        if sf.info(job["emotion_audio"]).duration < 0.5:
+            results[str(job["index"])] = {
+                "engine": "bude_whisper_v12",
+                "label": "neutral",
+                "instruction": DEFAULT_NEUTRAL_INSTRUCTION,
+                "raw_caption": "",
+                "reason": "short_clip",
+            }
+            progress.touch()
+        else:
+            valid_jobs.append(job)
+
+    if not valid_jobs:
+        return results
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    dtype = torch.float16 if device == "cuda" else torch.float32
+    print(f"正在加载 BUD-E-Whisper V1.2（{len(valid_jobs)} 句，设备={device}，精度={dtype}）", flush=True)
+    processor = WhisperProcessor.from_pretrained(str(model_dir))
+    model = WhisperForConditionalGeneration.from_pretrained(str(model_dir), dtype=dtype).to(device).eval()
+    # V1.2 为自由音频描述模型，需清除 Whisper 默认语音转写语言前缀约束
+    model.generation_config.forced_decoder_ids = None
+
+    batch_size = 16 if device == "cuda" else 2
+    with torch.inference_mode():
+        for start in range(0, len(valid_jobs), batch_size):
+            batch_jobs = valid_jobs[start:start + batch_size]
+            waves = [_load_mono_16k(j["emotion_audio"], max_seconds=30.0) for j in batch_jobs]
+            feats = processor.feature_extractor(
+                waves, sampling_rate=16000, return_tensors="pt"
+            ).input_features.to(device=device, dtype=dtype)
+            generated = model.generate(feats, max_new_tokens=320, do_sample=False)
+            captions = processor.tokenizer.batch_decode(generated, skip_special_tokens=True)
+            for job, caption in zip(batch_jobs, captions, strict=True):
+                results[str(job["index"])] = parse_bude_v12_caption(caption)
+            progress.touch()
+
+    del model, processor
+    gc.collect()
+    if device == "cuda":
+        torch.cuda.empty_cache()
+    return results
+
+
+_MIDASHENG_PROMPT = (
+    "Describe the speaker's emotion, tone, speaking style, energy, and pacing in detail."
+)
+
+# MiDashengLM 英文描述专属的语调/风格短语映射（补充通用 V1.2 风格提示）
+_MIDASHENG_STYLE_PATTERNS: tuple[tuple[str, str], ...] = (
+    ("尖锐犀利", r"\b(?:sharp and cutting|cutting tone|biting|acerbic|harsh tone)\b"),
+    ("直接有力", r"\b(?:direct and forceful|forceful|assertive|emphatic|powerful delivery)\b"),
+    ("沉稳威严", r"\b(?:formal and authoritative|authoritative|commanding|solemn|stern)\b"),
+    ("轻快有活力", r"\b(?:upbeat and energetic|animated|lively|energetic|high energy|hyped[- ]up)\b"),
+    ("急迫紧凑", r"\b(?:slightly rushed|rushed delivery|sense of urgency|urgent)\b"),
+    ("语速较快", r"\b(?:fast[- ]paced|fast tempo|quick(?:er)? pace|slightly faster than normal|pacing is quick)\b"),
+    ("语速偏慢", r"\b(?:slightly slow pace|slow[- ]paced|slow tempo|unhurried)\b"),
+    ("压低声音轻柔", r"\b(?:whisper\w*|hushed|soft volume|quiet and gentle|soft tone)\b"),
+    ("平静沉稳", r"\b(?:calm and composed|steady and measured|composed|steady pace)\b"),
+)
+
+
+def parse_midasheng_caption(caption: str) -> dict[str, Any]:
+    """解析 MiDashengLM-7B 的英文声学与副语言描述，生成自然克制的中文 Breeze 导演词。"""
+    text = (caption or "").strip()
+    if not text:
+        return {
+            "engine": "midashenglm",
+            "label": "neutral",
+            "instruction": DEFAULT_NEUTRAL_INSTRUCTION,
+            "raw_output": "",
+            "reason": "neutral_fallback",
+        }
+
+    # 如果模型意外直接输出了中文导演词，回退到中文清洗逻辑
+    if len(_CJK_RE.findall(text)) >= 6:
+        instruction = sanitize_breeze_instruction(text)
+        is_neutral = instruction == DEFAULT_NEUTRAL_INSTRUCTION
+        return {
+            "engine": "midashenglm",
+            "label": "neutral" if is_neutral else "directed",
+            "instruction": instruction,
+            "raw_output": text,
+            "reason": "neutral_fallback" if is_neutral else "generated",
+        }
+
+    emotions = _extract_v12_emotions(text)
+    style_cues: list[str] = []
+    for zh_cue, pattern in _MIDASHENG_STYLE_PATTERNS:
+        if re.search(pattern, text, re.IGNORECASE) and zh_cue not in style_cues:
+            style_cues.append(zh_cue)
+
+    # 区分是否明确标明中性情绪
+    explicit_neutral = bool(re.search(r"\bneutral emotion\b", text, re.IGNORECASE))
+
+    if not emotions or (explicit_neutral and emotions[0][2] < 2.0):
+        # 无显著离散情绪时，保留沉稳/威严/语速等风格特征
+        useful_cues = [c for c in style_cues if c != "平静沉稳"]
+        if "沉稳威严" in style_cues:
+            instruction = "请用沉稳威严、正式克制的语气说这句话。"
+            label = "authoritative"
+        elif "平静沉稳" in style_cues and useful_cues:
+            instruction = f"请用平静沉稳、{useful_cues[0]}的语气说这句话。"
+            label = "calm"
+        elif "平静沉稳" in style_cues:
+            instruction = "请用平静沉稳、吐字清晰的语气说这句话。"
+            label = "calm"
+        elif useful_cues:
+            instruction = f"请用{'、'.join(useful_cues[:2])}的语气说这句话。"
+            label = "directed"
+        else:
+            instruction = DEFAULT_NEUTRAL_INSTRUCTION
+            label = "neutral"
+        return {
+            "engine": "midashenglm",
+            "label": label,
+            "instruction": instruction,
+            "raw_output": text,
+            "emotions": [k for k, _, _ in emotions[:3]],
+            "style_cues": style_cues[:3],
+            "reason": "neutral_fallback" if instruction == DEFAULT_NEUTRAL_INSTRUCTION else "generated",
+        }
+
+    top_key, top_zh, top_w = emotions[0]
+    degree = "强烈" if top_w >= 2.8 else ("明显" if top_w >= 1.9 else "略带")
+    phrase = f"{degree}{top_zh}"
+
+    if len(emotions) >= 2 and emotions[1][2] >= 1.6 and emotions[1][1] != top_zh:
+        phrase += f"、夹带{emotions[1][1]}"
+
+    # 优先挑选最具表现力的风格短语（如尖锐犀利、直接有力、语速较快/偏慢）
+    extra_cues = [c for c in style_cues if c != "平静沉稳" and c not in phrase]
+    if extra_cues:
+        phrase += f"且{'、'.join(extra_cues[:2])}"
+
+    instruction = f"请用{phrase}的语气说这句话。"
+    if len(instruction) > 46 and extra_cues:
+        phrase_short = f"{degree}{top_zh}且{extra_cues[0]}"
+        instruction = f"请用{phrase_short}的语气说这句话。"
+
+    return {
+        "engine": "midashenglm",
+        "label": top_key,
+        "instruction": instruction,
+        "raw_output": text,
+        "emotions": [k for k, _, _ in emotions[:4]],
+        "style_cues": style_cues[:3],
+        "reason": "generated",
+    }
 
 
 def _classify_midashenglm(
     jobs: list[dict], models: dict[str, str], progress: Path
 ) -> dict[str, dict[str, Any]]:
-    """使用小米 MiDashengLM-7B (BF16) 批量理解原声副语言并直接生成中文配音导演指令。"""
+    """使用小米 MiDashengLM-7B (BF16) 批量理解原声副语言并映射为中文配音导演指令。"""
     import soundfile as sf
     import torch
     from transformers import AutoModelForCausalLM, AutoProcessor, AutoTokenizer
@@ -493,7 +823,7 @@ def _classify_midashenglm(
         str(model_dir), dtype=dtype, trust_remote_code=True
     ).to(device).eval()
 
-    # 省略 system 角色以沿用 MiDashengLM 默认提示词，避免触发性能衰减警告
+    # 省略 system 角色以沿用 MiDashengLM 默认提示词，使用原生英文描述避免中文退化
     batch_size = 8 if device == "cuda" else 1
     with torch.inference_mode():
         for start in range(0, len(valid_jobs), batch_size):
@@ -522,22 +852,14 @@ def _classify_midashenglm(
             }
             generated = model.generate(
                 **inputs,
-                max_new_tokens=56,
+                max_new_tokens=96,
                 do_sample=False,
                 pad_token_id=tokenizer.pad_token_id or tokenizer.eos_token_id,
             )
             # MiDashengLM 使用 inputs_embeds 调用 decoder.generate，默认只返回新生成 token
             decoded = tokenizer.batch_decode(generated, skip_special_tokens=True)
             for job, raw in zip(batch_jobs, decoded, strict=True):
-                instruction = sanitize_breeze_instruction(raw)
-                is_neutral = instruction == DEFAULT_NEUTRAL_INSTRUCTION
-                results[str(job["index"])] = {
-                    "engine": "midashenglm",
-                    "label": "neutral" if is_neutral else "directed",
-                    "instruction": instruction,
-                    "raw_output": raw.strip(),
-                    "reason": "neutral_fallback" if is_neutral else "generated",
-                }
+                results[str(job["index"])] = parse_midasheng_caption(raw)
             progress.touch()
 
     del model, processor, tokenizer
@@ -688,6 +1010,8 @@ def classify_emotions(
         return _classify_emotion2vec(jobs, models["model"], progress)
     if normalized == "bude_whisper":
         return _classify_bude_whisper(jobs, models, progress)
+    if normalized == "bude_whisper_v12":
+        return _classify_bude_whisper_v12(jobs, models, progress)
     if normalized == "midashenglm":
         return _classify_midashenglm(jobs, models, progress)
     if normalized == "qwen25_omni":

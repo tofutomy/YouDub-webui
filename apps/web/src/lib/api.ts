@@ -51,6 +51,7 @@ export type StageStatus = "pending" | "running" | "succeeded" | "failed"
 export type TaskStatus = "queued" | "running" | "succeeded" | "failed"
 export type DubbingEnhanceMode = "off" | "standard" | "strong"
 export type SpeakerDiarizationMode = "off" | "campplus" | "nemotron3"
+export const DEFAULT_BREEZE_EMOTION_ENGINE = "bude_whisper"
 export type BreezeEmotionEngine = "emotion2vec" | "bude_whisper" | "bude_whisper_v12" | "midashenglm" | "qwen25_omni"
 
 export type TaskStage = {

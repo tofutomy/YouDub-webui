@@ -161,3 +161,114 @@ def test_unranked_support_gems(tmp_path, monkeypatch):
     terms["Second Wind III"] = "另一译名 III"
     path.write_text(json.dumps(pack), encoding="utf-8")
     assert glossary.Glossary("poe2", "").term("Second Wind") is None
+
+
+@pytest.mark.parametrize("mode", ["sentence", "batch"])
+def test_segment_glossary_links_preprocess_corrections(tmp_path, monkeypatch, mode):
+    """预处理 ASR 纠错命中当前段时，应把纠错后的目标词一并送入分段词库匹配并支持译文兜底修补。"""
+    dictionary = tmp_path / "terms"
+    dictionary.mkdir()
+    entries = {
+        "Ziggurat Encampment": "金字塔营地",
+        "The Grelwood": "韧木森林",
+        "Subo": "苏波",
+    }
+    (dictionary / "poe2.json").write_text(
+        json.dumps({"terms": entries, "effects": {}}, ensure_ascii=False), encoding="utf-8"
+    )
+    monkeypatch.setattr("backend.app.glossary.GLOSSARY_DIR", dictionary)
+
+    metadata = tmp_path / "metadata"
+    metadata.mkdir()
+    asr = metadata / "asr_fixed.json"
+    asr.write_text(json.dumps({"result": {"utterances": [
+        {"text": "I went through Cigarette Encampment to the Grailwood with Suboh.", "start_time": 0, "end_time": 3000},
+        {"text": "Nothing to correct here.", "start_time": 3000, "end_time": 5000},
+    ]}}), encoding="utf-8")
+    settings = {
+        "base_url": "http://localhost",
+        "api_key": "test",
+        "model": "test",
+        "translate_mode": mode,
+        "translation_glossary": "poe2",
+        "validation_enabled": "true",
+    }
+    source = get_source_for_task({
+        "url": "https://www.youtube.com/watch?v=abcdefghijk",
+        "asr_language": "en",
+        "target_language": "zh",
+    })
+
+    seen_translate_systems: list[str] = []
+    seen_validation_systems: list[str] = []
+
+    def answer(client, model, system, user):
+        if system.startswith("You output strict JSON only."):
+            return {
+                "summary": "流放之路 2 攻略",
+                "corrections": [
+                    {"wrong": "Cigarette Encampment", "correct": "Ziggurat Encampment"},
+                    {"wrong": "Grailwood", "correct": "Grelwood"},
+                    {"wrong": "Suboh", "correct": "Subo"},
+                ],
+            }
+        if " -> " in user:
+            seen_validation_systems.append(system)
+            return {"score": 100, "issues": []}
+        seen_translate_systems.append(system)
+        # 故意在首句译文里残留英文 Ziggurat Encampment 和 Subo，验证后置核对也能依托 pre.corrections 修补
+        if mode == "batch":
+            return {"translations": ["我穿过 Ziggurat Encampment 前往韧木森林并带上 Subo。", "这里无需修正。"]}
+        if "Cigarette Encampment" in user:
+            return {"dst": "我穿过 Ziggurat Encampment 前往韧木森林并带上 Subo。"}
+        return {"dst": "这里无需修正。"}
+
+    with patch("backend.app.adapters.openai_translate._client"), patch(
+        "backend.app.adapters.openai_translate._call_json", side_effect=answer
+    ):
+        output = translate_asr(asr, tmp_path, settings, source)
+
+    assert any(
+        "Ziggurat Encampment => 金字塔营地" in s
+        and "The Grelwood => 韧木森林" in s
+        and "Subo => 苏波" in s
+        for s in seen_translate_systems
+    )
+    assert any(
+        "Ziggurat Encampment => 金字塔营地" in s
+        and "The Grelwood => 韧木森林" in s
+        and "Subo => 苏波" in s
+        for s in seen_validation_systems
+    )
+    if mode == "sentence":
+        # 第二句未命中任何纠错词，不应被强行注入第一句的词条
+        second_sys = [s for s in seen_translate_systems if "Ziggurat Encampment =>" not in s]
+        assert len(second_sys) == 1
+
+    saved = json.loads(output.read_text(encoding="utf-8"))
+    assert saved["translation"][0]["dst"] == "我穿过 金字塔营地 前往韧木森林并带上 苏波。"
+
+
+@pytest.mark.parametrize("game,english,chinese", [
+    ("poe2", "Clearfell", "克里费尔"),
+    ("poe2", "Ziggurat Encampment", "金字塔营地"),
+    ("poe2", "Red Vale", "红谷"),
+    ("poe2", "Grelwood", "韧木森林"),
+    ("poe2", "Una", "乌娜"),
+    ("poe2", "Renly", "蓝礼"),
+    ("poe2", "Warding Fetish", "御敌神像"),
+    ("poe1", "Lioneye's Watch", "狮眼守望"),
+    ("poe1", "Twilight Strand", "绝望岩滩"),
+    ("poe1", "Lilly Roth", "丽莉·罗斯"),
+    ("last_epoch", "Last Refuge Outskirts", "最后庇护所郊区"),
+    ("last_epoch", "Aberroth", "阿波罗斯"),
+    ("diablo4", "Subo", "苏波"),
+    ("diablo4", "Varyana", "瓦尔亚纳"),
+    ("diablo4", "Bastion", "堡垒"),
+])
+def test_core_game_glossaries_cover_areas_and_npcs(monkeypatch, game, english, chinese):
+    """确认核心游戏内置词库已覆盖资料站区域地名、NPC 及雇佣兵译名。"""
+    monkeypatch.setenv("GLOSSARY_AUTO_REFRESH", "false")
+    selected, hint = glossary_prompt(game, {}, [english])
+    assert selected == game
+    assert f"{english} => {chinese}" in hint

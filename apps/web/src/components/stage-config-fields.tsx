@@ -1,7 +1,7 @@
 "use client"
 
 import { useId } from "react"
-import type { BreezeEmotionEngine } from "@/lib/api"
+import { DEFAULT_BREEZE_EMOTION_ENGINE, type BreezeEmotionEngine } from "@/lib/api"
 import { useI18n } from "@/lib/i18n"
 import { SUPPORTED_DIRECTIONS, directionLabelKeys, type Direction } from "@/lib/directions"
 import { Label } from "@/components/ui/label"
@@ -291,19 +291,25 @@ export function TtsModeSelect({ id = "tts-mode", value, onChange }: TtsModeSelec
   const desc =
     value === "hifi_clone"
       ? t.home.ttsModeHifiDesc
-      : value === "qwen3_xvec"
-        ? t.home.ttsModeQwen3XvecDesc
-        : value === "qwen3_icl"
-          ? t.home.ttsModeQwen3IclDesc
-          : value === "indextts25"
-            ? t.home.ttsModeIndexTtsDesc
-            : value === "indextts25_source"
-              ? t.home.ttsModeIndexTtsSourceDesc
-              : value === "breeze_voice_direction"
-                ? t.home.ttsModeBreezeDesc
-                : value === "breeze_sentence_reference"
-                  ? t.home.ttsModeBreezeSentenceDesc
-                  : t.home.ttsModeControllableDesc
+      : value === "voxcpm_emotion"
+        ? t.home.ttsModeVoxcpmEmotionDesc
+        : value === "drama3_emotion"
+          ? t.home.ttsModeDrama3EmotionDesc
+          : value === "cosyvoice3_emotion"
+            ? t.home.ttsModeCosyVoice3EmotionDesc
+            : value === "qwen3_xvec"
+              ? t.home.ttsModeQwen3XvecDesc
+              : value === "qwen3_icl"
+                ? t.home.ttsModeQwen3IclDesc
+                : value === "indextts25"
+                  ? t.home.ttsModeIndexTtsDesc
+                  : value === "indextts25_source"
+                    ? t.home.ttsModeIndexTtsSourceDesc
+                    : value === "breeze_voice_direction"
+                      ? t.home.ttsModeBreezeDesc
+                      : value === "breeze_sentence_reference"
+                        ? t.home.ttsModeBreezeSentenceDesc
+                        : t.home.ttsModeControllableDesc
   return (
     <div className="space-y-2">
       <Label htmlFor={id}>{t.home.ttsModeLabel}</Label>
@@ -314,6 +320,9 @@ export function TtsModeSelect({ id = "tts-mode", value, onChange }: TtsModeSelec
         <SelectContent>
           <SelectItem value="controllable_clone">{t.home.ttsModeControllable}</SelectItem>
           <SelectItem value="hifi_clone">{t.home.ttsModeHifi}</SelectItem>
+          <SelectItem value="voxcpm_emotion">{t.home.ttsModeVoxcpmEmotion}</SelectItem>
+          <SelectItem value="drama3_emotion">{t.home.ttsModeDrama3Emotion}</SelectItem>
+          <SelectItem value="cosyvoice3_emotion">{t.home.ttsModeCosyVoice3Emotion}</SelectItem>
           <SelectItem value="qwen3_xvec">{t.home.ttsModeQwen3Xvec}</SelectItem>
           <SelectItem value="qwen3_icl">{t.home.ttsModeQwen3Icl}</SelectItem>
           <SelectItem value="indextts25">{t.home.ttsModeIndexTts}</SelectItem>
@@ -353,7 +362,7 @@ export function BreezeEmotionEngineSelect({
   return (
     <div className="space-y-2">
       <Label htmlFor={id}>{t.home.breezeEmotionEngineLabel}</Label>
-      <Select value={value} onValueChange={(v) => onChange((v ?? "emotion2vec") as BreezeEmotionEngine)}>
+      <Select value={value} onValueChange={(v) => onChange((v ?? DEFAULT_BREEZE_EMOTION_ENGINE) as BreezeEmotionEngine)}>
         <SelectTrigger id={id} className="h-10">
           <SelectValue />
         </SelectTrigger>

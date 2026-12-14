@@ -19,12 +19,21 @@ from .youtube import is_local_upload_url, is_localdir_url
 
 def _task_diarization_mode(task: dict) -> str:
     from .adapters.breeze_tts import BREEZE_TTS_MODE
+    from .adapters.cosyvoice3_tts import COSYVOICE3_EMOTION_MODE
+    from .adapters.drama3_tts import DRAMA3_EMOTION_MODE
     from .adapters.indextts import INDEXTTS_SOURCE_MODE
     from .adapters.speaker_diarization import normalize_speaker_diarization_mode
+    from .adapters.voxcpm import VOXCPM_EMOTION_MODE
 
     mode = normalize_speaker_diarization_mode(task.get("speaker_diarization"))
-    # 原视频音色模式需要区分说话人，普通预设音色模式沿用任务设置。
-    if mode == "off" and task.get("tts_mode") in {BREEZE_TTS_MODE, INDEXTTS_SOURCE_MODE}:
+    # 原视频固定音色类模式需要区分说话人，未指定分人引擎时默认使用 CAM++。
+    if mode == "off" and task.get("tts_mode") in {
+        BREEZE_TTS_MODE,
+        INDEXTTS_SOURCE_MODE,
+        VOXCPM_EMOTION_MODE,
+        DRAMA3_EMOTION_MODE,
+        COSYVOICE3_EMOTION_MODE,
+    }:
         return "campplus"
     return mode
 
@@ -299,19 +308,30 @@ class PipelineRunner:
                     dubbing_segment_dir(session, translation, "vocals"), "vocals_dir",
                 )
             else:
+                from .adapters._emotion_recognition import normalize_emotion_engine
                 from .adapters.breeze_tts import get_breeze_output_dir, is_breeze_mode
+                from .adapters.cosyvoice3_tts import get_cosyvoice3_output_dir, is_cosyvoice3_mode
+                from .adapters.drama3_tts import get_drama3_output_dir, is_drama3_mode
                 from .adapters.indextts import get_indextts_output_dir, is_indextts_mode
+                from .adapters.voxcpm import get_voxcpm_emotion_output_dir, is_voxcpm_emotion_mode
 
                 mode = task.get("tts_mode")
                 if is_breeze_mode(mode):
-                    from .adapters.breeze_tts import normalize_breeze_emotion_engine
-
                     emotion_engine = (
-                        normalize_breeze_emotion_engine(task.get("breeze_emotion_engine"))
+                        normalize_emotion_engine(task.get("breeze_emotion_engine"))
                         if mode == "breeze_voice_direction"
                         else None
                     )
                     directory = get_breeze_output_dir(session, mode=mode, emotion_engine=emotion_engine)
+                elif is_drama3_mode(mode):
+                    emotion_engine = normalize_emotion_engine(task.get("breeze_emotion_engine"))
+                    directory = get_drama3_output_dir(session, mode=mode, emotion_engine=emotion_engine)
+                elif is_cosyvoice3_mode(mode):
+                    emotion_engine = normalize_emotion_engine(task.get("breeze_emotion_engine"))
+                    directory = get_cosyvoice3_output_dir(session, mode=mode, emotion_engine=emotion_engine)
+                elif is_voxcpm_emotion_mode(mode):
+                    emotion_engine = normalize_emotion_engine(task.get("breeze_emotion_engine"))
+                    directory = get_voxcpm_emotion_output_dir(session, emotion_engine=emotion_engine)
                 elif is_indextts_mode(mode):
                     directory = get_indextts_output_dir(session)
                 else:
@@ -658,9 +678,13 @@ class PipelineRunner:
         self.stage_message("split_audio", f"Created vocal reference segments{polish_tag}")
 
     def _tts(self, task: dict) -> None:
+        from .adapters._emotion_recognition import EMOTION_ENGINE_LABELS, normalize_emotion_engine
         from .adapters.breeze_tts import BREEZE_SENTENCE_MODE, BREEZE_TTS_MODE, is_breeze_mode
+        from .adapters.cosyvoice3_tts import COSYVOICE3_EMOTION_MODE, is_cosyvoice3_mode
+        from .adapters.drama3_tts import DRAMA3_EMOTION_MODE, is_drama3_mode
         from .adapters.indextts import INDEXTTS_SOURCE_MODE, is_indextts_mode
         from .adapters.qwen3_tts import is_qwen3_tts_mode
+        from .adapters.voxcpm import VOXCPM_EMOTION_MODE, is_voxcpm_emotion_mode
 
         session = _require(self.artifacts.session, "session")
         translation_file = _require(self.artifacts.translation_file, "translation_file")
@@ -674,27 +698,53 @@ class PipelineRunner:
                 raise PipelineStopped(STOPPED_MESSAGE)
 
         per_speaker = _task_diarization_mode(task) != "off"
-        if tts_mode in {BREEZE_TTS_MODE, INDEXTTS_SOURCE_MODE}:
+        if tts_mode in {
+            BREEZE_TTS_MODE,
+            INDEXTTS_SOURCE_MODE,
+            VOXCPM_EMOTION_MODE,
+            DRAMA3_EMOTION_MODE,
+            COSYVOICE3_EMOTION_MODE,
+        }:
             import json
 
             items = json.loads(translation_file.read_text(encoding="utf-8"))["translation"]
             if any(not str(row.get("speaker", "")).startswith(("spk-", "unknown-")) for row in items):
                 raise ValueError("原视频音色模式需要原声分人结果，请从句子划分阶段重跑。")
-        if is_breeze_mode(tts_mode):
-            from .adapters.breeze_tts import (
-                BREEZE_EMOTION_ENGINE_LABELS,
-                generate_tts as generate_breeze,
-                normalize_breeze_emotion_engine,
-            )
 
-            emotion_engine = normalize_breeze_emotion_engine(task.get("breeze_emotion_engine"))
-            emotion_label = BREEZE_EMOTION_ENGINE_LABELS.get(emotion_engine, emotion_engine)
+        emotion_engine = normalize_emotion_engine(task.get("breeze_emotion_engine"))
+        emotion_label = EMOTION_ENGINE_LABELS.get(emotion_engine, emotion_engine)
+
+        if is_breeze_mode(tts_mode):
+            from .adapters.breeze_tts import generate_tts as generate_breeze
+
             voice_mode = ("逐句原声 + 标准普通话" if tts_mode == BREEZE_SENTENCE_MODE
                           else f"固定原声音色，逐句识别情绪（{emotion_label}）")
             self.stage_message("tts", f"使用 Breeze TTS 2：{voice_mode}")
             self.artifacts.tts_dir = generate_breeze(
                 translation_file, vocals_dir, session, target_language=source.target_language,
                 speaker_diarization=per_speaker, text_normalize=text_normalize, mode=tts_mode,
+                emotion_engine=emotion_engine,
+                progress_callback=lambda progress, message: self.stage_progress("tts", progress, message),
+                check_cancelled=check_cancelled,
+            )
+        elif is_drama3_mode(tts_mode):
+            from .adapters.drama3_tts import generate_tts as generate_drama3
+
+            self.stage_message("tts", f"使用 Fish Drama-3：固定原声音色，逐句识别情绪（{emotion_label}）")
+            self.artifacts.tts_dir = generate_drama3(
+                translation_file, vocals_dir, session, target_language=source.target_language,
+                speaker_diarization=per_speaker, text_normalize=text_normalize,
+                emotion_engine=emotion_engine,
+                progress_callback=lambda progress, message: self.stage_progress("tts", progress, message),
+                check_cancelled=check_cancelled,
+            )
+        elif is_cosyvoice3_mode(tts_mode):
+            from .adapters.cosyvoice3_tts import generate_tts as generate_cosyvoice3
+
+            self.stage_message("tts", f"使用 Fun-CosyVoice3：固定原声音色，逐句识别情绪（{emotion_label}）")
+            self.artifacts.tts_dir = generate_cosyvoice3(
+                translation_file, vocals_dir, session, target_language=source.target_language,
+                speaker_diarization=per_speaker, text_normalize=text_normalize,
                 emotion_engine=emotion_engine,
                 progress_callback=lambda progress, message: self.stage_progress("tts", progress, message),
                 check_cancelled=check_cancelled,
@@ -733,6 +783,8 @@ class PipelineRunner:
             from .adapters.voxcpm import generate_tts, release_model
 
             short_ref_window = task.get("tts_short_ref_window") != 0
+            if is_voxcpm_emotion_mode(tts_mode):
+                self.stage_message("tts", f"使用 VoxCPM2：固定原声音色，逐句识别情绪（{emotion_label}）")
             try:
                 self.artifacts.tts_dir = generate_tts(
                     translation_file,
@@ -742,7 +794,10 @@ class PipelineRunner:
                     short_ref_window=short_ref_window,
                     text_normalize=text_normalize,
                     target_language=source.target_language,
+                    speaker_diarization=per_speaker,
+                    emotion_engine=emotion_engine,
                     progress_callback=lambda progress, message: self.stage_progress("tts", progress, message),
+                    check_cancelled=check_cancelled,
                 )
             finally:
                 release_model()

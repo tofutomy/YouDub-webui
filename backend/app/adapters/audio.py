@@ -42,7 +42,14 @@ MIN_FOLLOWING_STRETCH_TEMPO = 0.84
 FOLLOWING_STRETCH_LEAD_MS = 850
 MIN_STRETCH_GAIN_MS = 40
 EXCESS_DUBBING_PAUSE_MS = 1000
-ALIGNMENT_VERSION = 8
+ALIGNMENT_VERSION = 9
+# 同说话人软响度收敛参数：保留大部分戏剧动态，仅柔化极端句间音量断崖。
+SOFT_LEVEL_MIN_CLIPS = 3
+SOFT_LEVEL_DEADBAND_DB = 1.0
+SOFT_LEVEL_PULL_RATIO = 0.55
+SOFT_LEVEL_MAX_BOOST_DB = 4.0
+SOFT_LEVEL_MAX_CUT_DB = 3.0
+SOFT_LEVEL_PEAK_CEILING = 0.944  # 约 -0.5 dBFS，确保补增益绝不引入削波失真
 
 
 def split_audio_by_translation(
@@ -542,6 +549,73 @@ def _reduce_excess_pauses(
     return [adjustments[index] for index in sorted(adjustments)]
 
 
+def _compute_speaker_soft_gains(
+    translation: list[dict],
+    tts_files: list[Path],
+    spans: list[tuple[int, int, int]],
+) -> list[float]:
+    """按说话人计算每句的软响度收敛线性增益，避免极端句间音量跳变同时保留戏剧动态。"""
+    n = len(translation)
+    gains = [1.0] * n
+    if n < SOFT_LEVEL_MIN_CLIPS:
+        return gains
+
+    has_diarization = any(str(row.get("speaker") or "").startswith("spk-") for row in translation)
+    clip_rms_db: list[float | None] = [None] * n
+    clip_peak: list[float] = [0.0] * n
+    groups: dict[str, list[int]] = {}
+
+    for idx, (row, path, (offset, size, _)) in enumerate(zip(translation, tts_files, spans, strict=True)):
+        if size <= 0 or not path.is_file():
+            continue
+        speaker = str(row.get("speaker") or "").strip()
+        if has_diarization:
+            if not speaker.startswith("spk-"):
+                continue
+            key = speaker
+        else:
+            key = "all"
+        try:
+            data, _ = sf.read(path, start=offset, frames=size, dtype="float32", always_2d=True)
+        except (RuntimeError, OSError):
+            continue
+        mono = data.mean(axis=1)
+        peak = float(np.max(np.abs(mono))) if len(mono) else 0.0
+        rms = float(np.sqrt(np.mean(mono * mono))) if len(mono) else 0.0
+        # 跳过纯静音占位或过弱片段，避免把空句拉噪
+        if rms < 0.0056 or peak <= 0.0:  # 约 -45 dBFS
+            continue
+        clip_rms_db[idx] = 20.0 * math.log10(rms)
+        clip_peak[idx] = peak
+        groups.setdefault(key, []).append(idx)
+
+    for indices in groups.values():
+        if len(indices) < SOFT_LEVEL_MIN_CLIPS:
+            continue
+        vals = sorted(clip_rms_db[i] for i in indices if clip_rms_db[i] is not None)
+        if len(vals) < SOFT_LEVEL_MIN_CLIPS:
+            continue
+        mid = len(vals) // 2
+        median_db = vals[mid] if len(vals) % 2 == 1 else (vals[mid - 1] + vals[mid]) / 2.0
+
+        for i in indices:
+            rms_db = clip_rms_db[i]
+            if rms_db is None:
+                continue
+            diff_db = median_db - rms_db  # 正值表示偏轻需要微提，负值表示偏响需要微压
+            if abs(diff_db) <= SOFT_LEVEL_DEADBAND_DB:
+                continue
+            excess = diff_db - math.copysign(SOFT_LEVEL_DEADBAND_DB, diff_db)
+            adj_db = excess * SOFT_LEVEL_PULL_RATIO
+            adj_db = max(-SOFT_LEVEL_MAX_CUT_DB, min(SOFT_LEVEL_MAX_BOOST_DB, adj_db))
+            linear = 10.0 ** (adj_db / 20.0)
+            if linear > 1.0 and clip_peak[i] * linear > SOFT_LEVEL_PEAK_CEILING:
+                linear = max(1.0, SOFT_LEVEL_PEAK_CEILING / clip_peak[i])
+            gains[i] = linear
+
+    return gains
+
+
 def merge_tts_audio(
     translation_file: Path, tts_dir: Path, session: Path, *, video_file: Path | None = None,
     vocals_file: Path | None = None,
@@ -573,6 +647,7 @@ def merge_tts_audio(
             return dubbing_file, timings_file
 
     spans = [_speech_span(path) for path in tts_files]
+    soft_gains = _compute_speaker_soft_gains(translation, tts_files, spans)
     sample_rate = spans[0][2]
     lengths = [math.ceil(size * sample_rate / rate) for _, size, rate in spans]
     duration = probe_video_duration(source_video)
@@ -651,6 +726,9 @@ def merge_tts_audio(
                         progress_callback(round(100 * (index + 1) / len(translation)), f"第 {index + 1} 句无法对齐，已跳过")
                     continue
                 audio, tempo = fitted
+                gain = soft_gains[index]
+                if gain != 1.0:
+                    audio = np.clip(audio * gain, -1.0, 1.0).astype(np.float32, copy=False)
                 item["tempo"] = round(tempo, 8)
                 if tempo > PLANNING_TEMPO:
                     anomalies.append({**position, "action": "extreme_tempo", "tempo": item["tempo"]})

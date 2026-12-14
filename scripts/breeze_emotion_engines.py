@@ -27,7 +27,15 @@ BASIC_INSTRUCTIONS: dict[str, str] = {
 }
 DEFAULT_NEUTRAL_INSTRUCTION = BASIC_INSTRUCTIONS["neutral"]
 
-# Empathic-Insight-Voice 中非离散情绪的人口属性、录音质量与双极风格头（不参与主情绪竞选，减少无效加载）
+# Empathic-Insight-Voice 中参与声学风格增强的 4 个双极风格头（不参与主情绪竞选，但用于补充张力/压迫感/冷暖/相对音区）
+_STYLE_BIPOLAR_HEADS = frozenset({
+    "high-pitched vs. low-pitched",
+    "monotone vs. expressive",
+    "submissive vs. dominant",
+    "warm vs. cold",
+})
+
+# Empathic-Insight-Voice 中非离散情绪的人口属性、录音质量与其余双极头（不参与主情绪竞选，减少无效加载）
 _NON_EMOTION_HEADS = frozenset({
     "age",
     "gender",
@@ -54,7 +62,7 @@ _NON_EMOTION_HEADS = frozenset({
 # 精确覆盖 Empathic-Insight-Voice-Large 全部 40 个 EmoNet 情绪专家头
 _EMPATHIC_EMOTION_ZH: dict[str, str] = {
     "affection": "亲切温暖",
-    "amusement": "轻松逗趣、带点笑意",
+    "amusement": "轻松逗趣",
     "anger": "愤怒不满",
     "astonishment surprise": "惊讶意外",
     "awe": "惊叹震撼",
@@ -74,7 +82,7 @@ _EMPATHIC_EMOTION_ZH: dict[str, str] = {
     "fatigue exhaustion": "疲惫乏力",
     "fear": "恐惧紧张",
     "helplessness": "无助无奈",
-    "hope enthusiasm optimism": "充满热情和期待",
+    "hope enthusiasm optimism": "热情和期待",
     "impatience and irritability": "焦躁不耐烦",
     "infatuation": "着迷喜爱",
     "interest": "兴致勃勃",
@@ -85,7 +93,7 @@ _EMPATHIC_EMOTION_ZH: dict[str, str] = {
     "pain": "痛苦吃力",
     "pleasure ecstasy": "畅快亢奋",
     "pride": "自豪得意",
-    "relief": "松了口气、释然",
+    "relief": "轻松释然",
     "sadness": "难过低落",
     "sexual lust": "炽热低哑",
     "shame": "羞愧难堪",
@@ -93,7 +101,7 @@ _EMPATHIC_EMOTION_ZH: dict[str, str] = {
     "surprise": "惊讶意外",
     "teasing": "调侃打趣",
     "thankfulness gratitude": "真诚感激",
-    "triumph": "得意振奋",
+    "triumph": "自信振奋",
 }
 
 # 用于清理大模型生成指令中的多余前缀、引号、换行与标点
@@ -259,11 +267,19 @@ def _infer_empathic_mlp(state_dict: dict[str, Any]):
     return head
 
 
-def build_bude_instruction(scores: dict[str, float]) -> dict[str, Any]:
-    """将 Empathic-Insight 40 维连续情绪强度分（0~4 分）转化为中文 Breeze 导演词。"""
-    # 分离出情绪分与唤醒度等维度分
+def build_bude_instruction(
+    scores: dict[str, float],
+    *,
+    speaker_pitch_median: float | None = None,
+) -> dict[str, Any]:
+    """将 Empathic-Insight 40 维连续情绪强度分（0~4 分）及双极声学风格头转化为中文导演词。"""
+    # 分离出情绪分、唤醒度/效价与 4 个声学双极风格头
     arousal = None
     valence = None
+    expressive = None
+    dominant = None
+    warm_cold = None
+    pitch = None
     emotion_scores: dict[str, float] = {}
     for name, value in scores.items():
         if not math.isfinite(value):
@@ -275,12 +291,34 @@ def build_bude_instruction(scores: dict[str, float]) -> dict[str, Any]:
         if low == "valence":
             valence = value
             continue
+        if low == "monotone vs. expressive":
+            expressive = value
+            continue
+        if low == "submissive vs. dominant":
+            dominant = value
+            continue
+        if low == "warm vs. cold":
+            warm_cold = value
+            continue
+        if low == "high-pitched vs. low-pitched":
+            pitch = value
+            continue
         if low in _NON_EMOTION_HEADS:
             continue
         emotion_scores[name] = value
 
     ranked = sorted(emotion_scores.items(), key=lambda item: item[1], reverse=True)
     top5 = {name: round(val, 3) for name, val in ranked[:5]}
+    style_meta = {
+        k: round(v, 3)
+        for k, v in (
+            ("expressive", expressive),
+            ("dominant", dominant),
+            ("warm_cold", warm_cold),
+            ("pitch", pitch),
+        )
+        if v is not None
+    }
     if not ranked:
         return {
             "engine": "bude_whisper",
@@ -293,12 +331,12 @@ def build_bude_instruction(scores: dict[str, float]) -> dict[str, Any]:
     top_name, top_val = ranked[0]
     top_zh = _EMPATHIC_EMOTION_ZH.get(top_name.lower(), top_name)
 
-    # 低强度区间回退中性或按唤醒度区分平静/紧凑解说
+    # 低强度区间回退中性或按唤醒度/表现张力区分平静与紧凑解说
     if top_val < 1.10:
-        if arousal is not None and arousal >= 2.3:
+        if (expressive is not None and expressive >= 2.6) or (arousal is not None and arousal >= 2.3):
             instruction = "请用节奏紧凑、精神饱满的解说语气说这句话。"
-        elif arousal is not None and arousal <= 1.2:
-            instruction = "请用平静低沉、舒缓自然的语气说这句话。"
+        elif (expressive is not None and expressive <= 1.6) or (arousal is not None and arousal <= 1.2):
+            instruction = "请用平静自然的语气说这句话。"
         else:
             instruction = DEFAULT_NEUTRAL_INSTRUCTION
         return {
@@ -308,31 +346,109 @@ def build_bude_instruction(scores: dict[str, float]) -> dict[str, Any]:
             "scores": top5,
             "arousal": round(arousal, 3) if arousal is not None else None,
             "valence": round(valence, 3) if valence is not None else None,
+            **({"style": style_meta} if style_meta else {}),
             "reason": "neutral_fallback",
         }
 
-    # 按 0~4 分连续强度划分三档语气副词
-    if top_val >= 3.0:
-        degree = "强烈而富有感染力的"
-    elif top_val >= 2.2:
-        degree = "明显"
+    # 结合同说话人基线判定音区偏移，避免天生低音或高音的说话人每句都重复标注声线高低
+    pitch_note: str | None = None
+    if pitch is not None:
+        if speaker_pitch_median is not None:
+            delta = pitch - speaker_pitch_median
+            if delta >= 0.45 or pitch >= 3.15:
+                pitch_note = "声线偏低沉"
+            elif delta <= -0.45 or pitch <= 0.85:
+                pitch_note = "声线偏高"
+        else:
+            if pitch >= 2.8:
+                pitch_note = "声线偏低沉"
+            elif pitch <= 1.1:
+                pitch_note = "声线偏高"
+
+    # 判断是否属于“表现力克制但负效价明显”的低沉压抑态（防止沙哑低声因 arousal 虚高被误判为急促激动）
+    restrained = expressive is not None and expressive <= 2.15
+    grief_cluster = [
+        (name, val)
+        for name, val in ranked
+        if name.lower() in ("sadness", "disappointment", "bitterness", "fatigue exhaustion", "helplessness")
+        and val >= 1.40
+    ]
+
+    if restrained and valence is not None and valence <= -1.0 and grief_cluster:
+        grief_zh = "与".join(_EMPATHIC_EMOTION_ZH[n.lower()] for n, _ in grief_cluster[:2])
+        parts = ["克制压低", f"透着{grief_zh}"]
+        # 低沉克制态最多补充 1 项音区/温度提示，保持自然克制不演过头
+        if pitch_note:
+            parts.append(pitch_note)
+        elif warm_cold is not None and warm_cold <= -1.0:
+            parts.append("语气偏冷")
+        parts.append("语速稍慢")
+        phrase = "，".join(parts)
     else:
-        degree = "略带"
+        # 1. 按 0~4 分连续强度划分三档语气副词（保持自然克制，避免高服从模型过度夸张）
+        high_energy = (expressive is not None and expressive >= 3.1) or (
+            expressive is not None and arousal is not None and arousal >= 3.0
+        )
+        mid_energy = expressive is not None and (
+            expressive >= 2.55 or (arousal is not None and arousal >= 2.35)
+        )
+        if top_val >= 3.0 or (top_val >= 2.5 and high_energy):
+            degree = "强烈的" if expressive is not None else "强烈而富有感染力的"
+        elif top_val >= 2.2 or (top_val >= 1.85 and mid_energy):
+            degree = "带着" if expressive is not None else "明显"
+        else:
+            degree = "略带"
 
-    phrase = f"{degree}{top_zh}"
+        emo_phrase = f"{degree}{top_zh}"
 
-    # 若次高情绪也较显著且与主情绪接近，则融合复合语气
-    if len(ranked) >= 2:
-        sec_name, sec_val = ranked[1]
-        sec_zh = _EMPATHIC_EMOTION_ZH.get(sec_name.lower(), sec_name)
-        if sec_val >= 1.85 and top_val - sec_val <= 0.65 and sec_zh != top_zh:
-            phrase += f"、夹杂一丝{sec_zh}"
+        # 若次高情绪也较显著且与主情绪接近，则融合复合语气（跳过纯中性 Interest 等，避免挤占真实情绪）
+        neutral_like = {"interest", "concentration", "contemplation"}
+        sec_threshold = 1.50 if expressive is not None else 1.85
+        for sec_name, sec_val in ranked[1:4]:
+            if expressive is not None and sec_name.lower() in neutral_like:
+                continue
+            sec_zh = _EMPATHIC_EMOTION_ZH.get(sec_name.lower(), sec_name)
+            if sec_val >= sec_threshold and top_val - sec_val <= 0.65 and sec_zh != top_zh:
+                emo_phrase += f"、夹杂一丝{sec_zh}"
+                break
 
-    # 结合唤醒度补充语速与能量提示
-    if arousal is not None and arousal >= 2.6:
-        phrase += "且语速稍快"
-    elif arousal is not None and arousal <= 1.1:
-        phrase += "且语速沉稳偏慢"
+        # 2. 若启用了双极声学风格头，按优先级最多选取 2 项克制风格修饰，避免多层强词叠加过火
+        if style_meta:
+            style_notes: list[str] = []
+            # 优先级 1：结合表达张力（抑扬顿挫）与唤醒度（能量高低）区分“高能外放”和“中能生动重音”
+            if expressive is not None and expressive >= 3.2 and arousal is not None and arousal >= 3.0:
+                style_notes.append("情绪饱满有力")
+            elif expressive is not None and expressive >= 2.75:
+                if arousal is not None and arousal >= 2.65:
+                    style_notes.append("情绪起伏明显")
+                else:
+                    style_notes.append("语气生动、重音分明")
+            elif expressive is not None and expressive >= 2.5 and arousal is not None and arousal >= 2.4:
+                style_notes.append("语气鲜明")
+            # 优先级 2：语速变化
+            if arousal is not None and arousal >= 2.65 and not restrained:
+                style_notes.append("语速偏快")
+            elif arousal is not None and arousal <= 1.2:
+                style_notes.append("语速稍慢")
+            # 优先级 3：压迫感 / 冷暖态度（二选一，不重复堆叠）
+            if dominant is not None and dominant >= 2.2:
+                style_notes.append("语气强硬")
+            elif warm_cold is not None and warm_cold <= -1.1:
+                style_notes.append("语气偏冷")
+            elif warm_cold is not None and warm_cold >= 1.1:
+                style_notes.append("温暖亲切")
+            # 优先级 4：相对音区偏移
+            if pitch_note:
+                style_notes.append(pitch_note)
+
+            phrase = "，".join([emo_phrase, *style_notes[:2]])
+        else:
+            # 兼容仅传入基础情绪分+唤醒度的调用（如单元测试）
+            phrase = emo_phrase
+            if arousal is not None and arousal >= 2.6:
+                phrase += "且语速稍快"
+            elif arousal is not None and arousal <= 1.1:
+                phrase += "且语速沉稳偏慢"
 
     instruction = f"请用{phrase}的语气说这句话。"
     return {
@@ -342,6 +458,7 @@ def build_bude_instruction(scores: dict[str, float]) -> dict[str, Any]:
         "scores": top5,
         "arousal": round(arousal, 3) if arousal is not None else None,
         "valence": round(valence, 3) if valence is not None else None,
+        **({"style": style_meta} if style_meta else {}),
         "reason": "detected",
     }
 
@@ -416,9 +533,12 @@ def _classify_bude_whisper(
     selected_heads = [
         (pth, _parse_empathic_head_name(pth))
         for pth in head_paths
-        if _parse_empathic_head_name(pth).lower() not in _NON_EMOTION_HEADS
+        if (
+            _parse_empathic_head_name(pth).lower() not in _NON_EMOTION_HEADS
+            or _parse_empathic_head_name(pth).lower() in _STYLE_BIPOLAR_HEADS
+        )
     ]
-    print(f"正在运行 {len(selected_heads)} 个 Empathic-Insight 情绪专家头", flush=True)
+    print(f"正在运行 {len(selected_heads)} 个 Empathic-Insight 情绪与风格专家头", flush=True)
     with torch.inference_mode():
         for head_idx, (pth, head_name) in enumerate(selected_heads, 1):
             state_dict = torch.load(pth, map_location="cpu", weights_only=True)
@@ -441,8 +561,29 @@ def _classify_bude_whisper(
     if device == "cuda":
         torch.cuda.empty_cache()
 
+    # 按说话人统计音高中位数，用于计算单句相对音高变化（至少 3 句才启用基线，防单句/极短片失真）
+    speaker_pitches: dict[str, list[float]] = {}
     for job, scores in zip(valid_jobs, per_job_scores, strict=True):
-        results[str(job["index"])] = build_bude_instruction(scores)
+        spk_key = str(job.get("speaker_key") or job.get("speaker") or "all")
+        for k, v in scores.items():
+            if k.strip().lower() == "high-pitched vs. low-pitched" and math.isfinite(v):
+                speaker_pitches.setdefault(spk_key, []).append(float(v))
+                break
+    speaker_pitch_medians: dict[str, float] = {}
+    for spk_key, vals in speaker_pitches.items():
+        if len(vals) >= 3:
+            ordered = sorted(vals)
+            mid = len(ordered) // 2
+            speaker_pitch_medians[spk_key] = (
+                ordered[mid] if len(ordered) % 2 == 1 else (ordered[mid - 1] + ordered[mid]) / 2.0
+            )
+
+    for job, scores in zip(valid_jobs, per_job_scores, strict=True):
+        spk_key = str(job.get("speaker_key") or job.get("speaker") or "all")
+        results[str(job["index"])] = build_bude_instruction(
+            scores,
+            speaker_pitch_median=speaker_pitch_medians.get(spk_key),
+        )
     return results
 
 

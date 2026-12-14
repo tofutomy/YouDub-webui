@@ -13,7 +13,7 @@ from openai import BadRequestError, OpenAI
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from ..sources import SourceConfig
-from ..glossary import select_glossary
+from ..glossary import _normalize, _phrase_pattern, select_glossary
 from ._translate_prompts import (
     PREPROCESS_PROMPT,
     get_translate_rules,
@@ -397,9 +397,47 @@ def review_task_game(data: dict, meta: dict, source: SourceConfig, settings: dic
     return build_game_decision(configured, ranked, transcript, pre), pre
 
 
-def _segment_glossary(meta: dict[str, Any], texts: list[str]) -> str:
+def _augment_texts_with_corrections(
+    texts: list[str],
+    corrections: list[CorrectionItem] | None,
+) -> list[str]:
+    """将本段命中的预处理 ASR 纠错结果补充到词库检索文本，避免原文误识导致漏匹配。"""
+    if not texts or not corrections:
+        return texts
+    sample = _normalize("\n".join(texts))
+    if not sample:
+        return texts
+    # 优先替换较长的误识短语，避免短词先行替换破坏长短语上下文。
+    ordered = sorted(corrections, key=lambda item: len(_normalize(item.wrong)), reverse=True)
+    replaced = sample
+    extra: list[str] = []
+    seen: set[str] = set()
+    for item in ordered:
+        wrong = _normalize(item.wrong)
+        correct = item.correct.strip()
+        correct_key = _normalize(correct)
+        if not wrong or not correct_key or wrong == correct_key:
+            continue
+        pattern = _phrase_pattern(wrong, False)
+        if pattern.search(sample):
+            replaced = pattern.sub(lambda _: correct_key, replaced)
+            if correct_key not in seen:
+                seen.add(correct_key)
+                extra.append(correct)
+    if not extra:
+        return texts
+    return [*texts, replaced, *extra]
+
+
+def _segment_glossary(
+    meta: dict[str, Any],
+    texts: list[str],
+    corrections: list[CorrectionItem] | None = None,
+) -> str:
     glossary = meta.get("_glossary_context")
-    return glossary.prompt(texts) if glossary else ""
+    if not glossary:
+        return ""
+    return glossary.prompt(_augment_texts_with_corrections(texts, corrections))
 
 
 def _translate_system(source: SourceConfig, meta: dict[str, Any], pre: PreprocessResponse) -> str:
@@ -473,7 +511,7 @@ def translate_batch(
     with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
         future_to_idx = {
             pool.submit(translate_sentence, t, source.target_language, client, model,
-                        system + _segment_glossary(meta, [t])): i
+                        system + _segment_glossary(meta, [t], pre.corrections)): i
             for i, t in enumerate(texts)
         }
         for future in as_completed(future_to_idx):
@@ -615,7 +653,7 @@ def translate_batch_context(
 
     def _do_chunk(item: tuple[int, list[str]]) -> tuple[int, list[str]]:
         idx, chunk = item
-        hint = _segment_glossary(meta, chunk)
+        hint = _segment_glossary(meta, chunk, pre.corrections)
         fallback_hint = hint if "_glossary_context" in meta else meta.get("_glossary", "")
         result = _translate_batch_context_chunk(
             chunk, source.asr_language, source.target_language, client, model, system + hint, len(chunk),
@@ -716,7 +754,7 @@ def validate_batch(
     model: str,
 ) -> ValidationBatchResult:
     """Validate a batch of translations and return issues + score."""
-    system = _validation_system(source, meta, pre) + _segment_glossary(meta, src_texts)
+    system = _validation_system(source, meta, pre) + _segment_glossary(meta, src_texts, pre.corrections)
     lines = []
     for i, (src, dst) in enumerate(zip(src_texts, dst_texts)):
         lines.append(f"{i}. {src} -> {dst}")
@@ -750,7 +788,7 @@ def correct_sentence(
     model: str,
 ) -> str:
     """Correct a single translation based on validation feedback."""
-    system = _correction_system(source, meta, pre) + _segment_glossary(meta, [src_text])
+    system = _correction_system(source, meta, pre) + _segment_glossary(meta, [src_text], pre.corrections)
     user = (
         f"原文：{src_text}\n"
         f"原译文：{dst_text}\n"
@@ -1231,7 +1269,8 @@ def translate_asr(
 
         # Translation done — write output and delete checkpoint
         term_report = reconcile_game_term_translations(
-            utterances, texts, dst_list, glossary, accepted_terms, pre.hotwords, observed=observed, cues=cues,
+            utterances, texts, dst_list, glossary, accepted_terms, pre.hotwords,
+            observed=observed, cues=cues, pre_corrections=pre.corrections,
         )
         if translation_review:
             term_report["translation_review"] = translation_review
@@ -1291,7 +1330,8 @@ def translate_asr(
             )
             before_reconcile = list(dst_list)
             term_report = reconcile_game_term_translations(
-                utterances, texts, dst_list, glossary, accepted_terms, pre.hotwords, observed=observed, cues=cues,
+                utterances, texts, dst_list, glossary, accepted_terms, pre.hotwords,
+                observed=observed, cues=cues, pre_corrections=pre.corrections,
             )
             if translation_review:
                 term_report["translation_review"] = translation_review

@@ -12,6 +12,15 @@ from pathlib import Path
 from typing import Callable, Literal
 
 from ..config import DATA_DIR, REPO_ROOT
+from ._emotion_recognition import (
+    DEFAULT_EMOTION_ENGINE as DEFAULT_BREEZE_EMOTION_ENGINE,
+    EMOTION_ENGINES as BREEZE_EMOTION_ENGINES,
+    EMOTION_ENGINE_LABELS as BREEZE_EMOTION_ENGINE_LABELS,
+    EmotionEngine as BreezeEmotionEngine,
+    normalize_emotion_engine as normalize_breeze_emotion_engine,
+    read_cached_emotion_engine,
+    resolve_emotion_runtime as _resolve_shared_emotion_runtime,
+)
 from ._source_tts_voice import source_voice_references
 from ._tts_text_normalize import prepare_tts_text
 from .indextts import _file_stamp, _offline_env, _ready_audio
@@ -19,38 +28,10 @@ from .youtube_assets import _save
 
 BREEZE_TTS_MODE = "breeze_voice_direction"
 BREEZE_SENTENCE_MODE = "breeze_sentence_reference"
-DEFAULT_BREEZE_EMOTION_ENGINE = "emotion2vec"
-BREEZE_EMOTION_ENGINES = ("emotion2vec", "bude_whisper", "bude_whisper_v12", "midashenglm", "qwen25_omni")
-BreezeEmotionEngine = Literal["emotion2vec", "bude_whisper", "bude_whisper_v12", "midashenglm", "qwen25_omni"]
 _WORKER_IDLE_SECONDS = 600
 _RUN_NAME = re.compile(r"breeze-[0-9a-f]{20}")
 _PERCENT = re.compile(r"(?<![A-Za-z0-9_.])([0-9]+)(?:\.([0-9]+))?[ \t]*[%％]")
 _DIGITS = "零一二三四五六七八九"
-
-# 情绪识别引擎展示名与默认本地目录配置
-BREEZE_EMOTION_ENGINE_LABELS: dict[str, str] = {
-    "emotion2vec": "Emotion2Vec+ Base",
-    "bude_whisper": "BUD-E Whisper V1.0 + Empathic-Insight",
-    "bude_whisper_v12": "BUD-E Whisper V1.2 (情绪/风格/起伏)",
-    "midashenglm": "MiDashengLM-7B (BF16)",
-    "qwen25_omni": "Qwen2.5-Omni-7B Thinker (BF16)",
-}
-
-
-def normalize_breeze_emotion_engine(value: object, *, strict: bool = False) -> BreezeEmotionEngine:
-    """将 Breeze 情绪识别引擎配置规整为合法枚举值。"""
-    if value is None:
-        return DEFAULT_BREEZE_EMOTION_ENGINE
-    cleaned = str(value).strip().lower()
-    if not cleaned:
-        return DEFAULT_BREEZE_EMOTION_ENGINE
-    if cleaned in BREEZE_EMOTION_ENGINES:
-        return cleaned  # type: ignore[return-value]
-    if strict:
-        raise ValueError(
-            f"不支持的 Breeze 情绪识别引擎：{value!r}，可选值：{', '.join(BREEZE_EMOTION_ENGINES)}"
-        )
-    return DEFAULT_BREEZE_EMOTION_ENGINE
 
 
 def _percent_to_speech(match: re.Match) -> str:
@@ -96,90 +77,15 @@ def get_breeze_output_dir(
     if metadata.get("mode", BREEZE_TTS_MODE) != mode:
         raise ValueError("Breeze 配音模式已更改，请重跑语音合成阶段。")
     if mode == BREEZE_TTS_MODE and emotion_engine is not None:
-        saved_engine = normalize_breeze_emotion_engine(metadata.get("emotion_engine"))
+        saved_engine = read_cached_emotion_engine(metadata)
         if saved_engine != normalize_breeze_emotion_engine(emotion_engine):
             raise ValueError("Breeze 情绪识别引擎已更改，请重跑语音合成阶段。")
     return session / "segments" / "tts" / name
 
 
-def _collect_hf_weight_files(model_dir: Path, *, only_prefix: str | None = None) -> tuple[Path, ...]:
-    """收集 HuggingFace 模型目录下的分片索引与权重文件，用于完整性检查与缓存签名。"""
-    index_file = model_dir / "model.safetensors.index.json"
-    if index_file.is_file():
-        weight_map = json.loads(index_file.read_text(encoding="utf-8")).get("weight_map") or {}
-        shards = sorted({
-            shard for key, shard in weight_map.items()
-            if only_prefix is None or key.startswith(only_prefix)
-        })
-        if not shards:
-            shards = sorted(set(weight_map.values()))
-        return (index_file, *(model_dir / shard for shard in shards))
-    for single in ("model.safetensors", "pytorch_model.bin"):
-        candidate = model_dir / single
-        if candidate.is_file():
-            return (candidate,)
-    return (model_dir / "model.safetensors",)
-
-
 def _resolve_emotion_runtime(runtime: Path, engine: BreezeEmotionEngine) -> tuple[dict[str, str], tuple[Path, ...]]:
-    """解析指定情绪识别引擎的本地权重路径及待校验文件清单。"""
-    if engine == "emotion2vec":
-        model_dir = Path(os.getenv("BREEZE_EMOTION2VEC_DIR") or runtime / "emotion2vec-plus-base").expanduser().resolve()
-        files = tuple(model_dir / name for name in ("model.pt", "config.yaml", "configuration.json", "tokens.txt"))
-        return {"model": str(model_dir)}, files
-
-    if engine == "bude_whisper":
-        encoder_dir = Path(os.getenv("BREEZE_BUDE_WHISPER_DIR") or runtime / "bude-whisper").expanduser().resolve()
-        heads_dir = Path(
-            os.getenv("BREEZE_EMPATHIC_INSIGHT_DIR") or runtime / "empathic-insight-voice-large"
-        ).expanduser().resolve()
-        head_files = tuple(sorted(heads_dir.glob("*.pth"))) if heads_dir.is_dir() else ()
-        if not head_files:
-            # 用占位路径触发统一的缺失文件报错提示
-            head_files = (heads_dir / "model_Amusement_best.pth",)
-        files = (
-            encoder_dir / "config.json",
-            encoder_dir / "preprocessor_config.json",
-            *_collect_hf_weight_files(encoder_dir),
-            *head_files,
-        )
-        return {"encoder": str(encoder_dir), "heads": str(heads_dir)}, files
-
-    if engine == "bude_whisper_v12":
-        model_dir = Path(
-            os.getenv("BREEZE_BUDE_WHISPER_V12_DIR") or runtime / "bude-whisper-v1.2"
-        ).expanduser().resolve()
-        files = (
-            model_dir / "config.json",
-            model_dir / "preprocessor_config.json",
-            *_collect_hf_weight_files(model_dir),
-        )
-        return {"model": str(model_dir)}, files
-
-    if engine == "midashenglm":
-        model_dir = Path(
-            os.getenv("BREEZE_MIDASHENGLM_DIR") or runtime / "midashenglm-7b-0804-bf16"
-        ).expanduser().resolve()
-        files = (
-            model_dir / "config.json",
-            model_dir / "modeling_midashenglm.py",
-            model_dir / "processing_midashenglm.py",
-            *_collect_hf_weight_files(model_dir),
-        )
-        return {"model": str(model_dir)}, files
-
-    if engine == "qwen25_omni":
-        model_dir = Path(
-            os.getenv("BREEZE_QWEN25_OMNI_DIR") or runtime / "qwen2.5-omni-7b"
-        ).expanduser().resolve()
-        files = (
-            model_dir / "config.json",
-            model_dir / "preprocessor_config.json",
-            *_collect_hf_weight_files(model_dir, only_prefix="thinker."),
-        )
-        return {"model": str(model_dir)}, files
-
-    raise ValueError(f"不支持的 Breeze 情绪识别引擎：{engine}")
+    """委托公共情绪识别组件解析本地权重路径及待校验文件清单。"""
+    return _resolve_shared_emotion_runtime(engine, runtime=runtime)
 
 
 def generate_tts(
@@ -233,6 +139,7 @@ def generate_tts(
                 reference, transcript = profiles[index]
                 job["emotion_audio"] = str(original)
                 job["src"] = str(row.get("src") or "").strip()
+                job["speaker_key"] = str(row.get("speaker") or "all")
                 audio_paths.add(original)
             else:
                 reference, transcript = original, str(row.get("src") or "").strip()

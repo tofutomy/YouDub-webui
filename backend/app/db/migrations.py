@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from ..adapters._emotion_recognition import DEFAULT_EMOTION_ENGINE
 from ..adapters.ffmpeg import source_duration_seconds
 
 from ..config import openai_defaults, ytdlp_defaults
@@ -172,8 +173,11 @@ def init_db() -> None:
             # TTS 词条口语化前置规范化默认关闭（主要面向游戏数值/词条场景）
             conn.execute("ALTER TABLE tasks ADD COLUMN tts_text_normalize INTEGER NOT NULL DEFAULT 0")
         if "breeze_emotion_engine" not in task_columns:
-            # Breeze 自动情绪识别引擎默认沿用原版 emotion2vec，兼容既有任务
-            conn.execute("ALTER TABLE tasks ADD COLUMN breeze_emotion_engine TEXT NOT NULL DEFAULT 'emotion2vec'")
+            # 旧任务没有引擎字段时使用当前默认引擎。
+            conn.execute(
+                "ALTER TABLE tasks ADD COLUMN breeze_emotion_engine TEXT NOT NULL "
+                f"DEFAULT '{DEFAULT_EMOTION_ENGINE}'"
+            )
         stage_columns = {row["name"] for row in conn.execute("PRAGMA table_info(task_stages)").fetchall()}
         if "progress" not in stage_columns:
             conn.execute("ALTER TABLE task_stages ADD COLUMN progress INTEGER")

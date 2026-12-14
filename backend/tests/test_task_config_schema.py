@@ -63,10 +63,10 @@ def test_schema_covers_all_task_config_fields_and_dynamic_options(monkeypatch, t
     assert schema["defaults"]["tts_text_normalize"] is False
     assert by_id["tts_text_normalize"]["scope"] == "global"
     assert by_id["tts_text_normalize"]["default"] is False
-    assert schema["defaults"]["breeze_emotion_engine"] == "emotion2vec"
+    assert schema["defaults"]["breeze_emotion_engine"] == "bude_whisper"
     assert by_id["breeze_emotion_engine"]["scope"] == "global"
     assert by_id["breeze_emotion_engine"]["type"] == "select"
-    assert by_id["breeze_emotion_engine"]["default"] == "emotion2vec"
+    assert by_id["breeze_emotion_engine"]["default"] == "bude_whisper"
     breeze_engines = [opt["value"] for opt in by_id["breeze_emotion_engine"]["options"]]
     assert breeze_engines == ["emotion2vec", "bude_whisper", "bude_whisper_v12", "midashenglm", "qwen25_omni"]
     assert by_id["add_subtitles"]["scope"] == "global"
@@ -109,13 +109,24 @@ def test_merge_short_sentences_persists_default_and_task_override(monkeypatch, t
     assert database.get_task(task_id)["tts_text_normalize"] == 1
     assert TaskConfig.from_task_dict(database.get_task(task_id)).tts_text_normalize is True
 
-    # Breeze 自动情绪识别引擎默认为 emotion2vec，支持单任务覆盖为新引擎
-    assert database.get_task(task_id)["breeze_emotion_engine"] == "emotion2vec"
-    assert TaskConfig.from_task_dict(database.get_task(task_id)).breeze_emotion_engine == "emotion2vec"
+    # Breeze 自动情绪识别引擎默认为 BUD-E V1.0，支持单任务覆盖
+    assert database.get_task(task_id)["breeze_emotion_engine"] == "bude_whisper"
+    assert TaskConfig.from_task_dict(database.get_task(task_id)).breeze_emotion_engine == "bude_whisper"
     resp_emo = client.patch(f"/api/tasks/{task_id}/config", json={"breeze_emotion_engine": "midashenglm"})
     assert resp_emo.status_code == 200
     assert database.get_task(task_id)["breeze_emotion_engine"] == "midashenglm"
     assert TaskConfig.from_task_dict(database.get_task(task_id)).breeze_emotion_engine == "midashenglm"
+
+
+def test_legacy_task_without_emotion_engine_uses_default(monkeypatch, tmp_path):
+    configure_tmp_runtime(monkeypatch, tmp_path)
+    task_id = database.create_task("https://www.youtube.com/watch?v=legacyemotion")
+    with database.connect() as conn:
+        conn.execute("ALTER TABLE tasks DROP COLUMN breeze_emotion_engine")
+
+    database.init_db()
+
+    assert database.get_task(task_id)["breeze_emotion_engine"] == "bude_whisper"
 
 
 def test_validate_task_config_endpoint(monkeypatch, tmp_path):

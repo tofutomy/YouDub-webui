@@ -1,6 +1,7 @@
 "use client"
 
 import type { ReactNode } from "react"
+import { DEFAULT_BREEZE_EMOTION_ENGINE } from "@/lib/api"
 import type { BreezeEmotionEngine, DubbingEnhanceMode, SpeakerDiarizationMode, StageConfig, Task, TaskConfigSchema, TranslateProvider } from "@/lib/api"
 import {
   AsrModelSelect,
@@ -55,6 +56,7 @@ export function normalizeSpeakerDiarizationMode(value: unknown): SpeakerDiarizat
 /** 将任务或本地缓存中的 Breeze 自动情绪识别引擎字段规整为合法枚举值。 */
 export function normalizeBreezeEmotionEngine(value: unknown): BreezeEmotionEngine {
   if (
+    value === "emotion2vec" ||
     value === "bude_whisper" ||
     value === "bude_whisper_v12" ||
     value === "midashenglm" ||
@@ -62,7 +64,7 @@ export function normalizeBreezeEmotionEngine(value: unknown): BreezeEmotionEngin
   ) {
     return value
   }
-  return "emotion2vec"
+  return DEFAULT_BREEZE_EMOTION_ENGINE
 }
 
 export const DEFAULT_STAGE_CONFIG: StageConfig = {
@@ -78,7 +80,7 @@ export const DEFAULT_STAGE_CONFIG: StageConfig = {
   merge_short_sentences: true,
   speaker_diarization: "off",
   tts_mode: "controllable_clone",
-  breeze_emotion_engine: "emotion2vec",
+  breeze_emotion_engine: DEFAULT_BREEZE_EMOTION_ENGINE,
   tts_short_ref_window: true,
   tts_text_normalize: false,
   translate_provider_id: "",

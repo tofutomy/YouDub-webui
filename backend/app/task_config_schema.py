@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import database
+from .adapters._emotion_recognition import DEFAULT_EMOTION_ENGINE
 from .glossary import list_glossary_options
 from .languages import (
     DEFAULT_ASR_LANGUAGE,
@@ -32,7 +33,7 @@ DEFAULT_TASK_CONFIG: dict[str, Any] = {
     "merge_short_sentences": True,
     "speaker_diarization": "off",
     "tts_mode": "controllable_clone",
-    "breeze_emotion_engine": "emotion2vec",
+    "breeze_emotion_engine": DEFAULT_EMOTION_ENGINE,
     "tts_short_ref_window": True,
     "tts_text_normalize": False,
     "translate_provider_id": "",
@@ -351,6 +352,30 @@ def build_task_config_schema() -> dict[str, Any]:
                             },
                         },
                         {
+                            "value": "voxcpm_emotion",
+                            "label": {"zh": "VoxCPM2 原视频音色 + 自动情绪", "en": "VoxCPM2 original voice + automatic emotion"},
+                            "description": {
+                                "zh": "原生 48kHz，按说话人固定原声音色，通过公共情绪识别组件为每句注入括号情绪指令。未指定分人引擎时自动使用 CAM++。",
+                                "en": "Native 48kHz. Uses a fixed source voice per speaker with automatic per-line parenthetical emotion tags from the shared emotion recognizer.",
+                            },
+                        },
+                        {
+                            "value": "drama3_emotion",
+                            "label": {"zh": "Fish Drama-3 原视频音色 + 自动情绪", "en": "Fish Drama-3 original voice + automatic emotion"},
+                            "description": {
+                                "zh": "原生 44.1kHz（audio.cpp CUDA + GGUF），按说话人固定原声音色和原文，通过公共情绪识别组件注入方括号自然语言表演指令。未指定分人引擎时自动使用 CAM++。",
+                                "en": "Native 44.1kHz (audio.cpp CUDA + GGUF). Uses a fixed source voice per speaker with natural-language bracket stage directions from the shared emotion recognizer.",
+                            },
+                        },
+                        {
+                            "value": "cosyvoice3_emotion",
+                            "label": {"zh": "Fun-CosyVoice3 原视频音色 + 自动情绪", "en": "Fun-CosyVoice3 original voice + automatic emotion"},
+                            "description": {
+                                "zh": "原生 24kHz（独立虚拟环境），按说话人固定原声音色，通过公共情绪识别组件驱动 instruct2 自然语言语气控制。未指定分人引擎时自动使用 CAM++。",
+                                "en": "Native 24kHz (isolated venv). Uses a fixed source voice per speaker with instruct2 natural-language emotion control from the shared emotion recognizer.",
+                            },
+                        },
+                        {
                             "value": "qwen3_xvec",
                             "label": {"zh": "Qwen3-TTS 声纹克隆（抗炸麦）", "en": "Qwen3-TTS x-vector clone (clean)"},
                             "description": {
@@ -406,12 +431,12 @@ def build_task_config_schema() -> dict[str, Any]:
                     "keys": ["breeze_emotion_engine"],
                     "type": "select",
                     "scope": "global",
-                    "label": {"zh": "Breeze 自动情绪识别引擎", "en": "Breeze emotion recognition engine"},
+                    "label": {"zh": "原声情绪识别引擎", "en": "Source emotion recognition engine"},
                     "hint": {
-                        "zh": "仅在「Breeze TTS 2 原视频音色 + 自动情绪」模式下生效。",
-                        "en": "Only applies to the Breeze TTS 2 original voice + automatic emotion mode.",
+                        "zh": "公共情绪识别组件，适用于所有「原视频音色 + 自动情绪」模式（VoxCPM2 / Drama-3 / Fun-CosyVoice3 / Breeze TTS 2），同一任务切换 TTS 引擎可复用缓存。",
+                        "en": "Shared emotion recognizer for all original-voice + automatic-emotion modes (VoxCPM2 / Drama-3 / Fun-CosyVoice3 / Breeze TTS 2), with cross-TTS caching per task.",
                     },
-                    "default": "emotion2vec",
+                    "default": DEFAULT_EMOTION_ENGINE,
                     "options": [
                         {
                             "value": "emotion2vec",

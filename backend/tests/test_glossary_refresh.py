@@ -238,3 +238,59 @@ def test_refresh_extra_script_lazy_loads_bs4(monkeypatch):
 
     with pytest.raises(ModuleNotFoundError, match="beautifulsoup4"):
         extra.page(DummySource(), "https://example.com", "cache")
+
+
+def test_core_refresh_helpers_parse_areas_npcs_notables_and_d4_mercenaries():
+    """验证词库刷新脚本对区域地名、NPC、大天赋点及暗黑 4 雇佣兵的解析与安全过滤逻辑。"""
+    from scripts import refresh_game_glossaries as core
+
+    # 1. PoE2DB/PoEDB 区域、NPC 和无 data-hover 的 Notable 解析
+    html_en = (
+        '<a class="WorldAreas" href="/us/The_Red_Vale">The Red Vale</a>'
+        '<a class="WorldAreas" href="/us/Clearfell">Clearfell</a>'
+        '<a class="WorldAreas" href="/us/Channel">Channel</a>'
+        '<a class="NPCs" href="/us/Una">Una</a>'
+        '<a class="NPCs" href="/us/DNT"> [DNT-UNUSED] Test </a>'
+        '<a class="NPCs" href="/us/Rejoice">Rejoice!</a>'
+        '<a class="PassiveSkills" data-hover="" href="/us/Warding_Fetish">Warding Fetish</a>'
+    )
+    html_zh = (
+        '<a class="WorldAreas" href="/cn/The_Red_Vale">红谷</a>'
+        '<a class="WorldAreas" href="/cn/Clearfell">克里费尔</a>'
+        '<a class="WorldAreas" href="/cn/Channel">通水渠道</a>'
+        '<a class="NPCs" href="/cn/Una">乌娜(武器交易)</a>'
+        '<a class="NPCs" href="/cn/DNT">测试</a>'
+        '<a class="NPCs" href="/cn/Rejoice">欣喜吧！</a>'
+        '<a class="PassiveSkills" data-hover="" href="/cn/Warding_Fetish">御敌神像</a>'
+    )
+    en_areas, zh_areas = core._filter_safe_names(core.poe_entries(html_en, "areas"), core.poe_entries(html_zh, "areas"))
+    en_areas, zh_areas = core._expand_without_leading_the(en_areas, zh_areas)
+    assert en_areas["Clearfell"] == "Clearfell" and zh_areas["Clearfell"] == "克里费尔"
+    assert en_areas["The_Red_Vale"] == "The Red Vale" and zh_areas["The_Red_Vale"] == "红谷"
+    assert en_areas["The_Red_Vale__no_the"] == "Red Vale" and zh_areas["The_Red_Vale__no_the"] == "红谷"
+    assert "Channel" not in en_areas
+
+    en_npcs = core.poe_entries(html_en, "npcs")
+    zh_npcs = {k: core._clean_npc_zh(v) for k, v in core.poe_entries(html_zh, "npcs").items()}
+    en_npcs, zh_npcs = core._filter_safe_names(en_npcs, zh_npcs)
+    assert en_npcs == {"Una": "Una"}
+    assert zh_npcs == {"Una": "乌娜"}
+
+    assert core.poe_entries(html_en, "notables") == {"Warding_Fetish": "Warding Fetish"}
+    assert core.poe_entries(html_zh, "notables") == {"Warding_Fetish": "御敌神像"}
+
+    # 2. OP.GG 暗黑 4 雇佣兵列表与技能 ID 解析
+    d4_list_html = (
+        '{"@type":"ListItem","position":1,"name":"Raheir","url":"https://op.gg/diablo4/mercenaries?mercenary=Raheir"}'
+        '{"@type":"ListItem","position":3,"name":"Subo","url":"https://op.gg/diablo4/mercenaries?mercenary=Subo"}'
+    )
+    assert core._d4_mercenary_urls(d4_list_html) == {
+        1: "https://op.gg/diablo4/mercenaries?mercenary=Raheir",
+        3: "https://op.gg/diablo4/mercenaries?mercenary=Subo",
+    }
+    payload = json.dumps([1, '{"id":"bountyHunter","name":"Subo","s":{"id":"NPC_Mercenary_BountyHunter_Seeker","name":"Seeker"}}'])
+    d4_detail_html = f"<script>self.__next_f.push({payload})</script>"
+    assert core._d4_mercenary_entries(d4_detail_html) == {
+        "bountyHunter": "Subo",
+        "NPC_Mercenary_BountyHunter_Seeker": "Seeker",
+    }

@@ -738,9 +738,40 @@ def _residual_candidates(english: str, suffixes: dict[str, list[str]], glossary:
     return options[:3]
 
 
+def _pre_corrected_pairs(source: str, pre_corrections, glossary: Glossary, spellings: dict[str, str]) -> set[tuple[str, str]]:
+    """根据当前句命中的预处理 ASR 纠错结果，推导对应的词库标准条目作为译文核对证据。"""
+    if not pre_corrections:
+        return set()
+    sample = _normalize(source)
+    if not sample:
+        return set()
+    ordered = sorted(pre_corrections, key=lambda item: len(_normalize(item.wrong)), reverse=True)
+    replaced = sample
+    extra: list[str] = []
+    for item in ordered:
+        wrong = _normalize(item.wrong)
+        correct = item.correct.strip()
+        correct_key = _normalize(correct)
+        if not wrong or not correct_key or wrong == correct_key:
+            continue
+        pattern = _phrase_pattern(wrong, False)
+        if pattern.search(sample):
+            replaced = pattern.sub(lambda _: correct_key, replaced)
+            extra.append(correct)
+    if not extra:
+        return set()
+    pairs = {pair for _, _, _, _, pair in _term_spans(replaced, glossary, spellings)}
+    for text in extra:
+        if pair := glossary.term(text):
+            pairs.add(pair)
+        for _, _, _, _, pair in _term_spans(text, glossary, spellings):
+            pairs.add(pair)
+    return pairs
+
+
 def reconcile_game_term_translations(utterances: list[dict], texts: list[str], translations: list[str],
                                      glossary: Glossary, confirmed: dict[int, list[tuple[str, str]]], hotwords=(),
-                                     *, observed=None, cues=()):
+                                     *, observed=None, cues=(), pre_corrections=()):
     """检查整份译文，修补能从同句验证的专名并记录存疑项。"""
     if not glossary.expanded and not glossary.custom:
         return {}
@@ -766,7 +797,8 @@ def reconcile_game_term_translations(utterances: list[dict], texts: list[str], t
         stamp = {"utterance": index, "start_time": row["start_time"]}
         heard_words = _words(source)
         source_spans = list(_term_spans(source, glossary, spellings))
-        source_pairs = {pair for _, _, _, _, pair in source_spans} | set(confirmed.get(index, ()))
+        pre_pairs = _pre_corrected_pairs(source, pre_corrections, glossary, spellings)
+        source_pairs = {pair for _, _, _, _, pair in source_spans} | set(confirmed.get(index, ())) | pre_pairs
         # 译文已有正确中文时，仍用同时间字幕与转录核实先前的所有格全名。
         for _, _, _, _, pair in _term_spans(caption, glossary, spellings):
             if "'s " in pair[0] and pair[1] in original and _supports_term(source, pair[0]):
@@ -790,7 +822,7 @@ def reconcile_game_term_translations(utterances: list[dict], texts: list[str], t
                 continue
             short_word = len(_words(name)) == 1 and len(name) <= 5
             # 短词容易与普通动词、玩家名重合，需要原文的专名写法或已确认的校正记录。
-            corroborated = not short_word or name in source or pair in confirmed.get(index, ())
+            corroborated = not short_word or name in source or pair in confirmed.get(index, ()) or pair in pre_pairs
             tail = _words(name)[-1]
             recent = (pair in last_seen and 0 <= row["start_time"] - last_seen[pair] <= _CONTEXT_WINDOW_MS
                       and len(tail) >= 6 and len(suffixes.get(tail, ())) == 1 and tail in heard_words)

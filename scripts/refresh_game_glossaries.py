@@ -22,8 +22,16 @@ class Sources:
         if self.cache and (self.cache / cache_key).is_file():
             return (self.cache / cache_key).read_text(encoding="utf-8-sig")
         request = Request(url, headers={"User-Agent": "YouDub glossary updater/1.0"})
-        with urlopen(request, timeout=25) as response:
-            raw = response.read(32_000_001)
+        raw = b""
+        # 资料站偶发单页读超时，重试一次以减少整套词库刷新中断。
+        for attempt in range(2):
+            try:
+                with urlopen(request, timeout=25) as response:
+                    raw = response.read(32_000_001)
+                break
+            except OSError:
+                if attempt == 1:
+                    raise
         if len(raw) > 32_000_000:
             raise ValueError(f"资料超过大小限制：{url}")
         if self.cache:
@@ -71,6 +79,67 @@ class Dictionary:
 # PoE2DB/PoEDB 将部分悬停提示改为压缩参数 ?s=LZ4...，改用稳定的链接样式类兜底匹配。
 _GEM_LINK_CLASSES = frozenset({"gemitem", "GemItem", "gem_red", "gem_green", "gem_blue", "gem_white"})
 _PASSIVE_LINK_CLASSES = frozenset({"PassiveSkills", "AlternatePassiveSkills"})
+# 资料站 NPC/区域/角色表中混入的通用英文词或非专名物品词，单词命中易造成普通语境误替换。
+_RISKY_SINGLE_WORDS = frozenset({
+    "aberration", "bee", "capture", "cave", "channel", "creations", "decay",
+    "deserted", "determination", "disloyalty", "doorman", "epitaph", "hive",
+    "immortality", "innocence", "inscription", "keeper", "lark", "legacy",
+    "login", "oak", "plaque", "proclamation", "silk", "sin",
+})
+_TRAILING_NOTE_RE = re.compile(r"\s*[（(][^（）()]{1,12}[）)]\s*$")
+
+
+def _clean_npc_zh(text: str) -> str:
+    """去掉资料站中文 NPC 名称末尾附带的交易类型括号，如 古斯特(武器交易) -> 古斯特。"""
+    cleaned = _TRAILING_NOTE_RE.sub("", text).strip()
+    return cleaned if cleaned and re.search(r"[\u3400-\u9fff]", cleaned) else text
+
+
+def _filter_safe_names(english: dict, chinese: dict, *, multiword_only: bool = False) -> tuple[dict, dict]:
+    """过滤占位符、感叹句以及易与普通英语冲突的单词条目。"""
+    en_out, zh_out = {}, {}
+    for key in english.keys() & chinese.keys():
+        en = " ".join(english[key].split())
+        zh = " ".join(chinese[key].split())
+        if not en or not zh:
+            continue
+        if en == "NULL" or "[DNT" in en or "!" in en:
+            continue
+        if multiword_only and not re.search(r"[\s-]", en):
+            continue
+        if " " not in en and en.casefold() in _RISKY_SINGLE_WORDS:
+            continue
+        en_out[key] = en
+        zh_out[key] = zh
+    return en_out, zh_out
+
+
+def _expand_without_leading_the(english: dict, chinese: dict) -> tuple[dict, dict]:
+    """为 'The <多词地名>' 补充去冠词写法（如 The Red Vale -> Red Vale），方便口播匹配。"""
+    en_out = dict(english)
+    zh_out = dict(chinese)
+    existing = {name.casefold() for name in en_out.values()}
+    for key, name in list(english.items()):
+        if not name.startswith("The "):
+            continue
+        rest = name[4:].strip()
+        # 仅保留至少两个词的去冠词地名，避免 The Riverbank / The Coast 变成普通单词。
+        if len(rest.split()) >= 2 and rest.casefold() not in existing and key in chinese:
+            derived_key = f"{key}__no_the"
+            en_out[derived_key] = rest
+            zh_out[derived_key] = chinese[key]
+            existing.add(rest.casefold())
+    return en_out, zh_out
+
+
+def _merge_supplemental(pack: Dictionary, extra: Dictionary) -> None:
+    """将补充词表合并到主词库中；若与核心技能/装备等已有条目重名，保留已有译名。"""
+    existing = {name.casefold() for name in pack.terms}
+    for name, translations in extra.terms.items():
+        if name.casefold() not in existing:
+            pack.terms[name].update(translations)
+            existing.add(name.casefold())
+    pack.sources.extend(extra.sources)
 
 
 class PoEEntries(HTMLParser):
@@ -109,11 +178,13 @@ class PoEEntries(HTMLParser):
             (self.category in ("gems", "support") and ("GemEffects" in hover or (bool(hover) and bool(classes & _GEM_LINK_CLASSES))))
             or (self.category == "unique" and "UniqueItem" in classes)
             or (self.category == "currency" and bool(classes & {"currencyitem", "item_currency"}))
-            or (self.category in ("keystones", "notables") and ("PassiveSkills" in hover or (bool(hover) and bool(classes & _PASSIVE_LINK_CLASSES))))
+            or (self.category in ("keystones", "notables") and ("PassiveSkills" in hover or bool(classes & _PASSIVE_LINK_CLASSES)))
             or (self.category == "atlas_passives" and "PassiveSkills" in classes and bool(hover))
             or (self.category == "bases" and "whiteitem" in classes and ("BaseItemTypes" in hover or bool(hover)))
             or (self.category == "mercenaries" and self.in_strong)
             or (self.category == "monsters" and self.in_monster_table and bool(hover))
+            or (self.category == "areas" and "WorldAreas" in classes)
+            or (self.category == "npcs" and "NPCs" in classes)
             # 基础职业的链接样式类与其页面名相同，只收录职业下方的升华。
             or (self.category == "ascendancies" and self.in_figure_caption and bool(hover)
                 and bool(classes) and slug not in classes)
@@ -164,6 +235,79 @@ def trade_stats(payload):
     }
 
 
+def _add_poe_world_and_npcs(
+    pack: Dictionary,
+    source: Sources,
+    *,
+    site: str,
+    prefix: str,
+    act_count: int,
+    maps_page: str,
+    min_areas: int,
+    min_maps: int,
+    min_npcs: int,
+) -> None:
+    """抓取 PoE1/PoE2 的章节区域、终局地图和 NPC 名称并按低优先级合并到词库。"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    extra = Dictionary()
+    act_pages = [f"Act_{act}" for act in range(1, act_count + 1)]
+    fetch_jobs: list[tuple[str, str]] = []
+    for page in (*act_pages, maps_page, "NPCs"):
+        fetch_jobs.append((f"{site}/us/{page}", f"{prefix}_en_{page}"))
+        fetch_jobs.append((f"{site}/cn/{page}", f"{prefix}_zh_{page}"))
+
+    # 并发拉取多章节与列表页，缩短每日按需自动刷新的等待时间。
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        fetched = dict(zip(
+            (key for _, key in fetch_jobs),
+            pool.map(lambda job: source.get(job[0], job[1]), fetch_jobs),
+        ))
+
+    act_en_areas, act_zh_areas = {}, {}
+    act_en_npcs, act_zh_npcs = {}, {}
+    act_urls: list[str] = []
+
+    for page in act_pages:
+        act_urls.extend((f"{site}/us/{page}", f"{site}/cn/{page}"))
+        en_html = fetched[f"{prefix}_en_{page}"]
+        zh_html = fetched[f"{prefix}_zh_{page}"]
+        for slug, name in poe_entries(en_html, "areas").items():
+            act_en_areas.setdefault(slug, name)
+        for slug, name in poe_entries(zh_html, "areas").items():
+            act_zh_areas.setdefault(slug, name)
+        for slug, name in poe_entries(en_html, "npcs").items():
+            act_en_npcs.setdefault(slug, name)
+        for slug, name in poe_entries(zh_html, "npcs").items():
+            act_zh_npcs.setdefault(slug, _clean_npc_zh(name))
+
+    act_en_areas, act_zh_areas = _filter_safe_names(act_en_areas, act_zh_areas)
+    act_en_areas, act_zh_areas = _expand_without_leading_the(act_en_areas, act_zh_areas)
+    extra.add("campaign_areas", act_urls, act_en_areas, act_zh_areas, minimum=min_areas)
+
+    # 终局地图仅收录多词/连字符名称，避免 Channel、Decay、Deserted 等普通英语单词误命中。
+    map_urls = (f"{site}/us/{maps_page}", f"{site}/cn/{maps_page}")
+    map_en = poe_entries(fetched[f"{prefix}_en_{maps_page}"], "areas")
+    map_zh = poe_entries(fetched[f"{prefix}_zh_{maps_page}"], "areas")
+    map_en, map_zh = _filter_safe_names(map_en, map_zh, multiword_only=True)
+    map_en, map_zh = _expand_without_leading_the(map_en, map_zh)
+    extra.add("endgame_maps", map_urls, map_en, map_zh, minimum=min_maps)
+
+    # NPC 总页与章节页合并，覆盖城镇商人、剧情人物和带头衔 Boss。
+    npc_urls = (f"{site}/us/NPCs", f"{site}/cn/NPCs")
+    npc_en = poe_entries(fetched[f"{prefix}_en_NPCs"], "npcs")
+    npc_zh = {slug: _clean_npc_zh(name) for slug, name in poe_entries(fetched[f"{prefix}_zh_NPCs"], "npcs").items()}
+    for slug, name in act_en_npcs.items():
+        npc_en.setdefault(slug, name)
+    for slug, name in act_zh_npcs.items():
+        npc_zh.setdefault(slug, name)
+    npc_en, npc_zh = _filter_safe_names(npc_en, npc_zh)
+    npc_en, npc_zh = _expand_without_leading_the(npc_en, npc_zh)
+    extra.add("npcs", npc_urls, npc_en, npc_zh, minimum=min_npcs)
+
+    _merge_supplemental(pack, extra)
+
+
 def add_poe1_names(pack: Dictionary, source: Sources):
     pages = [
         ("notables", "Notable", 350), ("mercenaries", "Mercenaries", 10),
@@ -179,11 +323,26 @@ def add_poe1_names(pack: Dictionary, source: Sources):
             for locale, url in zip(("en", "zh"), urls)
         ]
         pack.add(f"{category}_{page.lower()}" if category == "bases" else category, urls, *languages, minimum=minimum)
+    _add_poe_world_and_npcs(
+        pack,
+        source,
+        site="https://poedb.tw",
+        prefix="poe1",
+        act_count=10,
+        maps_page="Maps",
+        min_areas=100,
+        min_maps=15,
+        min_npcs=150,
+    )
 
 
 def add_poe2_names(pack: Dictionary, source: Sources):
     names = Dictionary()
-    for category, page, minimum in (("monsters", "Monster", 300), ("ascendancies", "Ascendancy_class", 15)):
+    for category, page, minimum in (
+        ("notables", "Notable", 400),
+        ("monsters", "Monster", 300),
+        ("ascendancies", "Ascendancy_class", 15),
+    ):
         urls = tuple(f"https://poe2db.tw/{locale}/{page}" for locale in ("us", "cn"))
         english, chinese = (
             poe_entries(source.get(url, f"poe2_{locale}_{page}"), category)
@@ -192,14 +351,22 @@ def add_poe2_names(pack: Dictionary, source: Sources):
         if category == "monsters":
             # 单词怪物名可能也是普通叙述用词，确认后再放入人工补充词条。
             english = {key: name for key, name in english.items() if re.search(r"[\s-]", name)}
+        elif category == "notables":
+            english, chinese = _filter_safe_names(english, chinese)
         names.add(category, urls, english, chinese, minimum=minimum)
 
-    # 怪物名与已有宝石等条目重名时，沿用已有译名。
-    existing = {name.casefold() for name in pack.terms}
-    for name, translations in names.terms.items():
-        if name.casefold() not in existing:
-            pack.terms[name].update(translations)
-    pack.sources.extend(names.sources)
+    _merge_supplemental(pack, names)
+    _add_poe_world_and_npcs(
+        pack,
+        source,
+        site="https://poe2db.tw",
+        prefix="poe2",
+        act_count=6,
+        maps_page="Waystones",
+        min_areas=60,
+        min_maps=80,
+        min_npcs=150,
+    )
 
 
 def poe(source: Sources, number: int):
@@ -289,7 +456,64 @@ def d4(source: Sources):
         zh_effect = {k: effect_text(v) for k, v in chinese.items()}
         pack.add(f"{category}_effects", (en, zh), en_effect, zh_effect,
                  minimum=minimum if category == "affixes" else 1, effects=True)
+    _add_d4_mercenaries(pack, source)
     return pack
+
+
+def _d4_mercenary_urls(html: str) -> dict[int, str]:
+    """从 OP.GG 雇佣兵页的 JSON-LD 列表中提取按位置对齐的各雇佣兵详情链接。"""
+    urls: dict[int, str] = {}
+    for match in re.finditer(
+        r'"@type"\s*:\s*"ListItem"\s*,\s*"position"\s*:\s*(\d+)\s*,\s*"name"\s*:\s*"[^"]+"\s*,\s*"url"\s*:\s*"([^"]*mercenary=[^"]+)"',
+        html,
+    ):
+        urls[int(match.group(1))] = match.group(2)
+    return urls
+
+
+def _d4_mercenary_entries(html: str) -> dict[str, str]:
+    """提取 OP.GG 单个雇佣兵页面中按游戏内部 ID 对齐的雇佣兵与技能名称。"""
+    entries: dict[str, str] = {}
+    for match in re.finditer(r'<script[^>]*>self\.__next_f\.push\((\[1,.*?\])\)</script>', html, re.S):
+        payload = json.loads(match[1])[1]
+        if '"NPC_Mercenary_' not in payload:
+            continue
+        for item_id, name in re.findall(r'"id":"([^"]+)","name":"([^"]+)"', payload):
+            entries[item_id] = name
+    return entries
+
+
+def _add_d4_mercenaries(pack: Dictionary, source: Sources) -> None:
+    """抓取暗黑破坏神 4 雇佣兵 NPC 及对应技能/天赋名称并按低优先级合并。"""
+    en_root = "https://op.gg/diablo4/mercenaries"
+    zh_root = "https://op.gg/zh-cn/diablo4/mercenaries"
+    en_index = source.get(en_root, "d4_en_mercenaries")
+    zh_index = source.get(zh_root, "d4_zh_mercenaries")
+    en_urls = _d4_mercenary_urls(en_index)
+    zh_urls = _d4_mercenary_urls(zh_index)
+    positions = sorted(en_urls.keys() & zh_urls.keys())
+    if len(positions) < 4:
+        raise ValueError(f"OP.GG 雇佣兵列表只识别到 {len(positions)} 位雇佣兵")
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    english, chinese = {}, {}
+    english.update(_d4_mercenary_entries(en_index))
+    chinese.update(_d4_mercenary_entries(zh_index))
+    rest_jobs = [
+        (lang, en_urls[pos] if lang == "en" else zh_urls[pos], f"d4_{lang}_mercenary_{pos}")
+        for pos in positions[1:]
+        for lang in ("en", "zh")
+    ]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for lang, html in pool.map(lambda job: (job[0], source.get(job[1], job[2])), rest_jobs):
+            target = english if lang == "en" else chinese
+            target.update(_d4_mercenary_entries(html))
+
+    english, chinese = _filter_safe_names(english, chinese)
+    extra = Dictionary()
+    extra.add("mercenaries", (en_root, zh_root), english, chinese, minimum=20)
+    _merge_supplemental(pack, extra)
 
 
 def effect_text(record):
@@ -326,6 +550,21 @@ def last_epoch(source: Sources):
         selected_en = {key: clean_le(value) for key, value in english.items() if pattern.search(key) and isinstance(value, str)}
         selected_zh = {key: clean_le(chinese[key]) for key in selected_en if isinstance(chinese.get(key), str)}
         pack.add(category, (en, zh), selected_en, selected_zh, minimum=minimum, effects=effects)
+
+    # 补充战役/终局场景地名与 NPC/首领名称，按低优先级合并以免覆盖已有技能词条。
+    extra = Dictionary()
+    for category, expression, minimum in (
+        ("areas", r"^Scenes\.Scene_Name_(?!PersistentUI$)", 150),
+        ("actors", r"^Actors\.Actor_Name_", 80),
+    ):
+        pattern = re.compile(expression)
+        selected_en = {key: clean_le(value) for key, value in english.items() if pattern.search(key) and isinstance(value, str)}
+        selected_zh = {key: clean_le(chinese[key]) for key in selected_en if isinstance(chinese.get(key), str)}
+        selected_en, selected_zh = _filter_safe_names(selected_en, selected_zh)
+        if category == "areas":
+            selected_en, selected_zh = _expand_without_leading_the(selected_en, selected_zh)
+        extra.add(category, (en, zh), selected_en, selected_zh, minimum=minimum)
+    _merge_supplemental(pack, extra)
     return pack
 
 

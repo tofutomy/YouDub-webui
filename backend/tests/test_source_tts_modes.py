@@ -59,8 +59,8 @@ def test_breeze_reads_percentages_in_chinese_text():
 
 
 def test_breeze_emotion_engine_normalization_and_cache_check(tmp_path):
-    assert normalize_breeze_emotion_engine(None) == "emotion2vec"
-    assert normalize_breeze_emotion_engine("") == "emotion2vec"
+    assert normalize_breeze_emotion_engine(None) == "bude_whisper"
+    assert normalize_breeze_emotion_engine("") == "bude_whisper"
     assert normalize_breeze_emotion_engine("BUDE_WHISPER") == "bude_whisper"
     assert normalize_breeze_emotion_engine("bude_whisper_v12", strict=True) == "bude_whisper_v12"
     assert normalize_breeze_emotion_engine("midashenglm", strict=True) == "midashenglm"

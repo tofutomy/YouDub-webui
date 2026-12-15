@@ -2491,6 +2491,7 @@
     "Blocking Damage Poisons the Enemy as though dealing # Base Chaos Damage": "格挡伤害对敌人造成相当于 # 基础混沌伤害的中毒",
     "Blood Magic": "祭血术",
     "Bloodmarked by Komaki": "被科马基的鲜血印记标记",
+    "Bloodmarked by Rithva": "被里斯瓦的鲜血印记标记",
     "Bolts Pierce # additional target": "弩箭穿透 # 个额外目标",
     "Bolts fired by Crossbow Attacks have #% chance to not expend Ammunition if you've Reloaded Recently": "若你近期内装填过弹药则获得 战弩攻击有 #% 几率不消耗弹药",
     "Bonded: # Life Regeneration per second": "羁绊： 生命每秒再生 #",
@@ -2934,6 +2935,7 @@
     "Elemental Damage from Hits Contributes to Flammability, Ignite, and Chill Magnitudes, Freeze Buildup, and Shock Chance": "击中造成的元素伤害作用于易燃，点燃和冰缓强度、冻结积蓄和感电几率",
     "Elemental Equilibrium": "元素之相",
     "Embrace the Night": "拥抱黑夜",
+    "Emergency Aid": "紧急救护",
     "Empowered Attacks deal #% increased Damage": "强化攻击造成的伤害提高 #%",
     "Empowers the Map Boss of a Map # use remaining": "强化一张地图中的地图首领 剩余次数：#",
     "Enemies Chilled by your Hits can be Shattered as though Frozen": "被你的击中攻击冰缓的敌人可以像冻结一样击碎",
@@ -3184,6 +3186,7 @@
     "Grants Greater Menace Affinity": "获得 Greater Menace Affinity",
     "Grants Greater Molten Affinity": "获得 Greater Molten Affinity",
     "Grants Greater Resilience Affinity": "获得 Greater Resilience Affinity",
+    "Grants Greater Vitae Affinity": "获得 Greater Vitae Affinity",
     "Grants Greater Wasting Affinity": "获得 Greater Wasting Affinity",
     "Grants Lesser Aegis Affinity": "获得 Lesser Aegis Affinity",
     "Grants Lesser Agility Affinity": "获得 Lesser Agility Affinity",
@@ -4910,7 +4913,7 @@
     },
     {
       "category": "trade_stats",
-      "matched_records": 8518,
+      "matched_records": 8526,
       "urls": [
         "https://www.pathofexile.com/api/trade2/data/stats",
         "https://poe.game.qq.com/api/trade2/data/stats"
@@ -9652,5 +9655,5 @@
     "[DNT-UNUSED] Totemic Aegis": "敬请期待",
     "[DNT-UNUSED] Wendigos Authority": "敬请期待"
   },
-  "updated_utc": "2026-12-14T13:47:22+00:00"
+  "updated_utc": "2026-12-14T16:19:11+00:00"
 }

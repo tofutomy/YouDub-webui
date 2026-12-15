@@ -1,7 +1,7 @@
 "use client"
 
 import type { ReactNode } from "react"
-import { DEFAULT_BREEZE_EMOTION_ENGINE } from "@/lib/api"
+import { DEFAULT_BREEZE_EMOTION_ENGINE, DEFAULT_VIDEO_ENCODER } from "@/lib/api"
 import type { BreezeEmotionEngine, DubbingEnhanceMode, SpeakerDiarizationMode, StageConfig, Task, TaskConfigSchema, TranslateProvider } from "@/lib/api"
 import {
   AsrModelSelect,
@@ -17,6 +17,7 @@ import {
   TtsShortRefWindowCheckbox,
   TtsTextNormalizeCheckbox,
   AddSubtitlesCheckbox,
+  VideoEncoderSelect,
   EnhanceDubbingAudioSelect,
   FilterFillersCheckbox,
   MergeShortSentencesCheckbox,
@@ -72,6 +73,7 @@ export const DEFAULT_STAGE_CONFIG: StageConfig = {
   asr_language: DEFAULT_ASR_LANGUAGE,
   target_language: DEFAULT_TARGET_LANGUAGE,
   add_subtitles: true,
+  video_encoder: DEFAULT_VIDEO_ENCODER,
   enhance_dubbing_audio: "standard",
   translate_mode: "sentence",
   validate_translation: false,
@@ -98,6 +100,7 @@ export function configFromTask(task: Task, schema?: TaskConfigSchema | null): St
     asr_language: al,
     target_language: tl,
     add_subtitles: task.add_subtitles !== 0,
+    video_encoder: task.video_encoder ?? DEFAULT_VIDEO_ENCODER,
     enhance_dubbing_audio: normalizeDubbingEnhanceMode(task.enhance_dubbing_audio),
     translate_mode: task.translate_mode || "sentence",
     validate_translation: task.validate_translation === 1,
@@ -317,6 +320,15 @@ export const STAGE_FIELDS: Record<string, StageFieldDef[]> = {
     },
   ],
   merge_video: [
+    {
+      keys: ["video_encoder"],
+      render: ({ config, onChange }) => (
+        <VideoEncoderSelect
+          value={config.video_encoder}
+          onChange={(value) => onChange({ video_encoder: value })}
+        />
+      ),
+    },
     {
       keys: ["add_subtitles"],
       render: ({ config, onChange }) => (

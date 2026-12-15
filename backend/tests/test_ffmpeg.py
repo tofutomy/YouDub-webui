@@ -4,7 +4,7 @@ import json
 import subprocess
 from pathlib import Path
 
-from backend.app.adapters import ffmpeg
+from backend.app.adapters import ffmpeg, video_encoding
 
 
 def test_video_orientation_uses_height_greater_than_width(monkeypatch):
@@ -93,6 +93,7 @@ def test_merge_video_burns_portrait_subtitles(monkeypatch, tmp_path):
         tmp_path / "bgm.wav",
         timings,
         session,
+        video_encoder="cpu_h264",
     )
 
     assert final_video == session / "media" / "video_final.mp4"
@@ -147,6 +148,7 @@ def test_merge_video_uses_absolute_media_paths_when_cwd_is_session(monkeypatch, 
         session / "media" / "audio_bgm.wav",
         timings,
         session,
+        video_encoder="cpu_h264",
     )
 
     mix_command = commands[0]
@@ -235,7 +237,7 @@ def test_tail_freeze_keeps_dubbing_and_subtitles_through_video_end(tmp_path):
     timing = json.loads(timings.read_text(encoding="utf-8"))
     assert 0 < timing["tail_freeze_ms"] <= ffmpeg.MAX_TAIL_FREEZE_MS
     assert sf.info(dubbing).duration > 1
-    final = ffmpeg.merge_video(source, dubbing, bgm, timings, tmp_path)
+    final = ffmpeg.merge_video(source, dubbing, bgm, timings, tmp_path, video_encoder="cpu_h264")
     assert ffmpeg.probe_video_duration(final) >= sf.info(dubbing).duration
     # 画面时长按帧离散，音轨仍需覆盖尾句最后一个采样。
     audio_duration = subprocess.check_output(
@@ -315,11 +317,14 @@ def test_merge_video_rerenders_when_enhance_option_toggles(monkeypatch, tmp_path
     monkeypatch.setattr(ffmpeg.subprocess, "run", fake_run)
 
     # 首次默认标准档
-    ffmpeg.merge_video(tmp_path / "v.mp4", tmp_path / "d.wav", tmp_path / "b.wav", timings, session, add_subtitles=False)
+    ffmpeg.merge_video(
+        tmp_path / "v.mp4", tmp_path / "d.wav", tmp_path / "b.wav", timings, session,
+        add_subtitles=False, video_encoder="cpu_h264",
+    )
     # 同档位（兼容旧版 True）再次调用应命中缓存
     ffmpeg.merge_video(
         tmp_path / "v.mp4", tmp_path / "d.wav", tmp_path / "b.wav", timings, session,
-        add_subtitles=False, enhance_dubbing_audio=True,
+        add_subtitles=False, enhance_dubbing_audio=True, video_encoder="cpu_h264",
     )
     assert len(mix_filters) == 1
     assert "adeclip=w=55:o=75:a=8:t=10" in mix_filters[0]
@@ -327,7 +332,7 @@ def test_merge_video_rerenders_when_enhance_option_toggles(monkeypatch, tmp_path
     # 切换到强力档应重新渲染
     ffmpeg.merge_video(
         tmp_path / "v.mp4", tmp_path / "d.wav", tmp_path / "b.wav", timings, session,
-        add_subtitles=False, enhance_dubbing_audio="strong",
+        add_subtitles=False, enhance_dubbing_audio="strong", video_encoder="cpu_h264",
     )
     assert len(mix_filters) == 2
     assert "adeclip=w=55:o=75:a=10:t=8" in mix_filters[1]
@@ -335,10 +340,19 @@ def test_merge_video_rerenders_when_enhance_option_toggles(monkeypatch, tmp_path
     # 关闭修复后应重新渲染
     ffmpeg.merge_video(
         tmp_path / "v.mp4", tmp_path / "d.wav", tmp_path / "b.wav", timings, session,
-        add_subtitles=False, enhance_dubbing_audio="off",
+        add_subtitles=False, enhance_dubbing_audio="off", video_encoder="cpu_h264",
     )
     assert len(mix_filters) == 3
     assert "adeclip=" not in mix_filters[2]
+
+    monkeypatch.setattr(ffmpeg, "video_encoding", lambda *_: video_encoding.VideoEncoding(("-c:v", "av1_nvenc"), "GPU AV1"))
+    ffmpeg.merge_video(
+        tmp_path / "v.mp4", tmp_path / "d.wav", tmp_path / "b.wav", timings, session,
+        add_subtitles=False, enhance_dubbing_audio="off", video_encoder="gpu_av1",
+    )
+    assert len(mix_filters) == 4
+    state = json.loads((session / "tmp" / "merge_video_state.json").read_text(encoding="utf-8"))
+    assert state["video_encoder"] == "gpu_av1"
 
 
 def test_build_reference_vocal_filter_adapts_by_mode_without_heavy_compression(tmp_path):

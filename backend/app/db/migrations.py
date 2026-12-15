@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ..adapters._emotion_recognition import DEFAULT_EMOTION_ENGINE
 from ..adapters.ffmpeg import source_duration_seconds
+from ..adapters.video_encoding import DEFAULT_VIDEO_ENCODER
 
 from ..config import openai_defaults, ytdlp_defaults
 from ..stages import STAGES
@@ -112,6 +113,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE tasks ADD COLUMN target_language TEXT")
         if "add_subtitles" not in task_columns:
             conn.execute("ALTER TABLE tasks ADD COLUMN add_subtitles INTEGER DEFAULT 1")
+        if "video_encoder" not in task_columns:
+            conn.execute(f"ALTER TABLE tasks ADD COLUMN video_encoder TEXT NOT NULL DEFAULT '{DEFAULT_VIDEO_ENCODER}'")
         if "enhance_dubbing_audio" not in task_columns:
             conn.execute("ALTER TABLE tasks ADD COLUMN enhance_dubbing_audio TEXT DEFAULT 'standard'")
         # 迁移旧版整型/空值配音润色开关为档位字符串（0 -> off, 1/NULL -> standard, 2 -> strong）

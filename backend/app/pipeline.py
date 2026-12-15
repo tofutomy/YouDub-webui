@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import gc
+import sys
 import traceback
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
@@ -9,7 +12,8 @@ from typing import Callable
 from . import database, worker
 from .adapters.ffmpeg import source_duration_seconds
 from .config import WORKFOLDER
-from .devices import device_plan_summary
+from .devices import device_plan_summary, resolve_device
+from .gpu_slot import gpu_slot
 from .runtime_checks import validate_runtime_device
 from .sources import detect_source, get_source_for_task
 from .stages import STAGES
@@ -235,6 +239,45 @@ class PipelineRunner:
                 return entry["status"]
         return None
 
+    @contextmanager
+    def _gpu_stage(self, stage: str):
+        waiting = False
+
+        def on_wait() -> None:
+            nonlocal waiting
+            waiting = True
+            self.stage_message(stage, "等待 GPU（其他任务正在使用）。")
+
+        def check_cancelled() -> None:
+            if worker.is_stop_requested(self.task_id):
+                raise PipelineStopped(STOPPED_MESSAGE)
+
+        with gpu_slot(on_wait, check_cancelled):
+            if waiting:
+                self.stage_message(stage, "已获得 GPU，继续处理。")
+            try:
+                yield
+            finally:
+                # 模型和子进程由各适配器清理。交接前释放本进程的 CUDA 缓存。
+                torch = sys.modules.get("torch")
+                if torch is not None and torch.cuda.is_initialized():
+                    gc.collect()
+                    try:
+                        torch.cuda.empty_cache()
+                    except RuntimeError as error:
+                        self.log(f"释放 CUDA 缓存失败：{error}")
+
+    @staticmethod
+    def _stage_uses_gpu(stage: str, task: dict) -> bool:
+        if stage == "separate":
+            return resolve_device("demucs").selected.startswith("cuda")
+        if stage == "merge_video":
+            from .adapters.video_encoding import DEFAULT_VIDEO_ENCODER
+
+            return (task.get("video_encoder") or DEFAULT_VIDEO_ENCODER).startswith("gpu_")
+        # 识别及配音支持多种引擎，其中有直接使用 CUDA 的独立进程。
+        return stage in {"asr", "tts"}
+
     def _run_stage(self, stage: str) -> None:
         if self._stage_status(stage) == "succeeded":
             database.update_task(self.task_id, current_stage=stage)
@@ -257,7 +300,9 @@ class PipelineRunner:
             error_message=None,
         )
         self.stage_message(stage, "Started")
-        self._stage_handlers[stage](database.get_task(self.task_id))
+        task = database.get_task(self.task_id)
+        with self._gpu_stage(stage) if self._stage_uses_gpu(stage, task) else nullcontext():
+            self._stage_handlers[stage](task)
         database.update_stage(
             self.task_id,
             stage,
@@ -520,9 +565,10 @@ class PipelineRunner:
                 if worker.is_stop_requested(self.task_id):
                     raise PipelineStopped(STOPPED_MESSAGE)
 
-            speaker_timeline = get_speaker_timeline(
-                vocals, session, mode=diarization_mode, check_cancelled=check_cancelled,
-            )
+            with self._gpu_stage("asr_fix"):
+                speaker_timeline = get_speaker_timeline(
+                    vocals, session, mode=diarization_mode, check_cancelled=check_cancelled,
+                )
             speakers = {turn.speaker for turn in speaker_timeline.turns if turn.speaker is not None}
             self.stage_message("asr_fix", f"音频分人（{engine_label}）：{len(speakers)} 人，{len(speaker_timeline.turns)} 个发言段")
         self.artifacts.asr_fixed_file = fix_asr_sentences(
@@ -821,6 +867,7 @@ class PipelineRunner:
 
     def _merge_video(self, task: dict) -> None:
         from .adapters.ffmpeg import merge_video, normalize_dubbing_enhance_mode
+        from .adapters.video_encoding import DEFAULT_VIDEO_ENCODER
 
         session = _require(self.artifacts.session, "session")
         video_file = _require(self.artifacts.video_file, "video_file")
@@ -837,6 +884,8 @@ class PipelineRunner:
             session,
             add_subtitles=add_subtitles,
             enhance_dubbing_audio=enhance_dubbing_audio,
+            video_encoder=task.get("video_encoder") or DEFAULT_VIDEO_ENCODER,
+            log=lambda message: self.log(f"[merge_video] {message}"),
         )
         size_mb = self.artifacts.final_video.stat().st_size / (1024 * 1024)
         polish_tag = "" if enhance_dubbing_audio == "off" else f" +audio-polish:{enhance_dubbing_audio}"

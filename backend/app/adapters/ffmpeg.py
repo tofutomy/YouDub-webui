@@ -4,11 +4,13 @@ import json
 import math
 import re
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
 
 from ..config import ffmpeg_binary, ffprobe_binary
+from .video_encoding import DEFAULT_VIDEO_ENCODER, VideoEncoder, video_encoding
 
 SUBTITLE_PUNCTUATION = {"，", ",", "；", ";", "：", ":", "。", "?", "？", "!", "！", "、"}
 SUBTITLE_PROTECTED_PAIRS = {"《": "》", "（": "）", "【": "】", "「": "」", "『": "』"}
@@ -548,6 +550,8 @@ def merge_video(
     *,
     add_subtitles: bool = True,
     enhance_dubbing_audio: bool | str | int | None = DEFAULT_DUBBING_ENHANCE_MODE,
+    video_encoder: VideoEncoder = DEFAULT_VIDEO_ENCODER,
+    log: Callable[[str], None] | None = None,
 ) -> Path:
     tmp_dir = session / "tmp"
     media_dir = session / "media"
@@ -559,6 +563,7 @@ def merge_video(
     desired_state = {
         "add_subtitles": bool(add_subtitles),
         "enhance_dubbing_audio": enhance_mode,
+        "video_encoder": video_encoder,
     }
     if final_video.exists():
         last_render = final_video.stat().st_mtime_ns
@@ -572,6 +577,8 @@ def merge_video(
                     cached_state = {
                         "add_subtitles": bool(raw_state["add_subtitles"]),
                         "enhance_dubbing_audio": normalize_dubbing_enhance_mode(raw_state["enhance_dubbing_audio"]),
+                        # 新字段出现之前的缓存均由 CPU H.264 渲染。
+                        "video_encoder": raw_state.get("video_encoder", "cpu_h264"),
                     }
             except ValueError:
                 cached_state = None
@@ -599,6 +606,9 @@ def merge_video(
 
         if sf.info(dubbing_input).duration > total_duration:
             raise RuntimeError("配音轨超过成片画面时长。请从「合并音频」级联重跑，避免截去片尾配音。")
+    encoding = video_encoding(video_input, video_encoder)
+    if log:
+        log(encoding.description)
     mix_filter, _ = build_dubbing_mix_filter(
         dubbing_input,
         enhance_dubbing_audio=enhance_mode,
@@ -626,13 +636,14 @@ def merge_video(
     cmd = [
         ffmpeg_binary(),
         "-y",
+        *encoding.input_args,
         "-i",
         str(video_input),
         "-i",
         str(mixed_audio_output),
     ]
 
-    video_filters = []
+    video_filters = [encoding.input_filter] if encoding.input_filter else []
     if tail_freeze_ms:
         # 先延长画面再生成字幕，使新增帧仍按真实配音时间显示字幕。
         video_filters.append("tpad=stop_mode=clone:stop=-1")
@@ -650,12 +661,7 @@ def merge_video(
         "0:v:0",
         "-map",
         "1:a:0",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "fast",
-        "-crf",
-        "23",
+        *encoding.output_args,
         "-c:a",
         "aac",
         "-movflags",

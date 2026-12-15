@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from backend.app import database, main
 from backend.app.glossary import GAMES
+from backend.app.routers.tasks import update_task_config
 from backend.app.task_config import TaskConfig
 from backend.tests.test_settings_and_api import configure_tmp_runtime
 
@@ -70,6 +73,9 @@ def test_schema_covers_all_task_config_fields_and_dynamic_options(monkeypatch, t
     breeze_engines = [opt["value"] for opt in by_id["breeze_emotion_engine"]["options"]]
     assert breeze_engines == ["emotion2vec", "bude_whisper", "bude_whisper_v12", "midashenglm", "qwen25_omni"]
     assert by_id["add_subtitles"]["scope"] == "global"
+    assert schema["defaults"]["video_encoder"] == "gpu_h264"
+    assert by_id["video_encoder"]["scope"] == "global"
+    assert [opt["value"] for opt in by_id["video_encoder"]["options"]] == ["gpu_h264", "gpu_av1", "cpu_h264"]
     assert by_id["enhance_dubbing_audio"]["scope"] == "global"
     assert by_id["enhance_dubbing_audio"]["type"] == "select"
     assert by_id["enhance_dubbing_audio"]["default"] == "standard"
@@ -116,6 +122,22 @@ def test_merge_short_sentences_persists_default_and_task_override(monkeypatch, t
     assert resp_emo.status_code == 200
     assert database.get_task(task_id)["breeze_emotion_engine"] == "midashenglm"
     assert TaskConfig.from_task_dict(database.get_task(task_id)).breeze_emotion_engine == "midashenglm"
+
+
+def test_video_encoder_default_migration_and_task_override(monkeypatch, tmp_path):
+    configure_tmp_runtime(monkeypatch, tmp_path)
+    task_id = database.create_task("https://www.youtube.com/watch?v=videoencode")
+    assert database.get_task(task_id)["video_encoder"] == "gpu_h264"
+    with database.connect() as conn:
+        conn.execute("ALTER TABLE tasks DROP COLUMN video_encoder")
+    database.init_db()
+    assert database.get_task(task_id)["video_encoder"] == "gpu_h264"
+
+    update_task_config(task_id, TaskConfig(video_encoder="gpu_av1"))
+    assert TaskConfig.from_task_dict(database.get_task(task_id)).video_encoder == "gpu_av1"
+    with pytest.raises(ValidationError):
+        TaskConfig.model_validate({"video_encoder": "unknown"})
+    assert database.get_task(task_id)["video_encoder"] == "gpu_av1"
 
 
 def test_legacy_task_without_emotion_engine_uses_default(monkeypatch, tmp_path):

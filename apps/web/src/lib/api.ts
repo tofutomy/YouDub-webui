@@ -50,6 +50,8 @@ export class ApiError extends Error {
 export type StageStatus = "pending" | "running" | "succeeded" | "failed"
 export type TaskStatus = "queued" | "running" | "succeeded" | "failed"
 export type DubbingEnhanceMode = "off" | "standard" | "strong"
+export type VideoEncoder = "gpu_h264" | "gpu_av1" | "cpu_h264"
+export const DEFAULT_VIDEO_ENCODER: VideoEncoder = "gpu_h264"
 export type SpeakerDiarizationMode = "off" | "campplus" | "nemotron3"
 export const DEFAULT_BREEZE_EMOTION_ENGINE = "bude_whisper"
 export type BreezeEmotionEngine = "emotion2vec" | "bude_whisper" | "bude_whisper_v12" | "midashenglm" | "qwen25_omni"
@@ -83,6 +85,7 @@ export type Task = {
   asr_language: string | null
   target_language: string | null
   add_subtitles: number | null
+  video_encoder?: VideoEncoder | null
   enhance_dubbing_audio: DubbingEnhanceMode | number | null
   stop_requested: number | null
   translate_mode: string | null
@@ -154,6 +157,7 @@ export type StageConfig = {
   asr_language: string
   target_language: string
   add_subtitles: boolean
+  video_encoder: VideoEncoder
   enhance_dubbing_audio: DubbingEnhanceMode
   translate_mode: string
   validate_translation: boolean

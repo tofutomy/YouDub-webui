@@ -6,6 +6,7 @@ from typing import Any
 
 from . import database
 from .adapters._emotion_recognition import DEFAULT_EMOTION_ENGINE
+from .adapters.video_encoding import DEFAULT_VIDEO_ENCODER
 from .glossary import list_glossary_options
 from .languages import (
     DEFAULT_ASR_LANGUAGE,
@@ -25,6 +26,7 @@ DEFAULT_TASK_CONFIG: dict[str, Any] = {
     "asr_language": DEFAULT_ASR_LANGUAGE,
     "target_language": DEFAULT_TARGET_LANGUAGE,
     "add_subtitles": True,
+    "video_encoder": DEFAULT_VIDEO_ENCODER,
     "enhance_dubbing_audio": "standard",
     "translate_mode": "sentence",
     "validate_translation": False,
@@ -533,6 +535,41 @@ def build_task_config_schema() -> dict[str, Any]:
                     "scope": "global",
                     "label": {"zh": "添加字幕", "en": "Add subtitles"},
                     "default": True,
+                },
+                {
+                    "id": "video_encoder",
+                    "key": "video_encoder",
+                    "keys": ["video_encoder"],
+                    "type": "select",
+                    "scope": "global",
+                    "label": {"zh": "成片编码", "en": "Video encoder"},
+                    "default": DEFAULT_VIDEO_ENCODER,
+                    "options": [
+                        {
+                            "value": "gpu_h264",
+                            "label": {"zh": "GPU H.264（默认）", "en": "GPU H.264 (default)"},
+                            "description": {
+                                "zh": "NVIDIA NVENC，根据原片视频轨码率计算目标。硬件不可用时回退 CPU H.264。",
+                                "en": "NVIDIA NVENC with a source-based bitrate. Falls back to CPU H.264 if unavailable.",
+                            },
+                        },
+                        {
+                            "value": "gpu_av1",
+                            "label": {"zh": "GPU AV1", "en": "GPU AV1"},
+                            "description": {
+                                "zh": "根据原片视频轨码率计算目标。需要支持 AV1 编码的 NVIDIA 显卡。",
+                                "en": "Source-based bitrate. Requires an NVIDIA GPU with AV1 encoding support.",
+                            },
+                        },
+                        {
+                            "value": "cpu_h264",
+                            "label": {"zh": "CPU H.264（CRF 23）", "en": "CPU H.264 (CRF 23)"},
+                            "description": {
+                                "zh": "使用原有的 CPU 恒定质量编码。",
+                                "en": "Uses the existing constant-quality CPU encoder.",
+                            },
+                        },
+                    ],
                 },
                 {
                     "id": "enhance_dubbing_audio",

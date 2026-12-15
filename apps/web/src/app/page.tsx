@@ -110,6 +110,10 @@ function defaultConfigFromStorage(
       const field = record[key]
       if (typeof field === "boolean") nextRecord[key] = field
     }
+    const videoEncoder = record.video_encoder
+    if (videoEncoder === "gpu_h264" || videoEncoder === "gpu_av1" || videoEncoder === "cpu_h264") {
+      next.video_encoder = videoEncoder
+    }
     // 兼容旧版 localStorage 中保存的布尔值开关（true -> standard, false -> off）
     if ("enhance_dubbing_audio" in record) {
       next.enhance_dubbing_audio = normalizeDubbingEnhanceMode(record.enhance_dubbing_audio)

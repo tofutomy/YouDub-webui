@@ -1,7 +1,7 @@
 "use client"
 
 import { useId } from "react"
-import { DEFAULT_BREEZE_EMOTION_ENGINE, type BreezeEmotionEngine } from "@/lib/api"
+import { DEFAULT_BREEZE_EMOTION_ENGINE, type BreezeEmotionEngine, type VideoEncoder } from "@/lib/api"
 import { useI18n } from "@/lib/i18n"
 import { SUPPORTED_DIRECTIONS, directionLabelKeys, type Direction } from "@/lib/directions"
 import { Label } from "@/components/ui/label"
@@ -431,6 +431,34 @@ export function AddSubtitlesCheckbox({ checked, onChange }: AddSubtitlesCheckbox
       />
       {t.home.addSubtitles}
     </label>
+  )
+}
+
+export function VideoEncoderSelect({
+  value,
+  onChange,
+}: {
+  value: VideoEncoder
+  onChange: (value: VideoEncoder) => void
+}) {
+  const id = useId()
+  const { t } = useI18n()
+  return (
+    <div className="space-y-2">
+      <Label htmlFor={id}>{t.home.videoEncoder}</Label>
+      <Select value={value} onValueChange={(next) => {
+        if (next === "gpu_h264" || next === "gpu_av1" || next === "cpu_h264") onChange(next)
+      }}>
+        <SelectTrigger id={id} className="h-10">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="gpu_h264">{t.home.videoEncoderGpuH264}</SelectItem>
+          <SelectItem value="gpu_av1">GPU AV1</SelectItem>
+          <SelectItem value="cpu_h264">CPU H.264 (CRF 23)</SelectItem>
+        </SelectContent>
+      </Select>
+    </div>
   )
 }
 

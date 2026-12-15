@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 from .adapters.breeze_tts import BreezeEmotionEngine, normalize_breeze_emotion_engine
 from .adapters.ffmpeg import DubbingEnhanceMode, normalize_dubbing_enhance_mode
 from .adapters.speaker_diarization import SpeakerDiarizationMode, normalize_speaker_diarization_mode
+from .adapters.video_encoding import DEFAULT_VIDEO_ENCODER, VideoEncoder
 from .glossary import GlossaryId, parse_custom_terms
 
 _CLEAR_ON_NULL = frozenset({"asr_model", "tts_mode", "translate_provider_id", "demucs_model",
@@ -28,6 +29,7 @@ class TaskConfig(BaseModel):
     asr_language: str | None = None
     target_language: str | None = None
     add_subtitles: bool | None = None
+    video_encoder: VideoEncoder | None = None
     enhance_dubbing_audio: DubbingEnhanceMode | None = None
     translate_mode: str | None = None
     validate_translation: bool | None = None
@@ -103,6 +105,7 @@ class TaskConfig(BaseModel):
             asr_language=task.get("asr_language"),
             target_language=task.get("target_language"),
             add_subtitles=task.get("add_subtitles") != 0,
+            video_encoder=task.get("video_encoder") or DEFAULT_VIDEO_ENCODER,
             enhance_dubbing_audio=normalize_dubbing_enhance_mode(task.get("enhance_dubbing_audio")),
             translate_mode=task.get("translate_mode"),
             validate_translation=bool(task.get("validate_translation")),

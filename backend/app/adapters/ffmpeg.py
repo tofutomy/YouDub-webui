@@ -309,6 +309,14 @@ DEFAULT_DUBBING_ENHANCE_MODE: DubbingEnhanceMode = "standard"
 _HARSH_DB_LOW = -15.0
 _HARSH_DB_HIGH = -11.0
 
+# 偏轻配音轨的整轨纯线性底线补增益：仅在有效说话段明显偏轻时等比抬升，
+# 不改变句间动态与语气起伏，正常响度配音返回 0.0 dB 保持零改动。
+_DUBBING_FLOOR_TRIGGER_DB = -23.5
+_DUBBING_FLOOR_TARGET_DB = -20.5
+_DUBBING_FLOOR_MAX_GAIN_DB = 18.0
+_DUBBING_SILENCE_GATE_MIN = 0.001  # 约 -60 dBFS，防止把纯静音或底噪轨误抬高
+_AUDIO_MIX_VERSION = 2
+
 
 def normalize_dubbing_enhance_mode(value: object, *, strict: bool = False) -> DubbingEnhanceMode:
     """将布尔/整型/字符串形式的配音润色配置统一规整为 off / standard / strong 档位。"""
@@ -365,17 +373,25 @@ def analyze_dubbing_harshness(dubbing_file: Path) -> float:
         step = max(nfft, (total - nfft) // max_windows)
         psd = np.zeros(len(freqs), dtype=np.float64)
         used = 0
+        # 兜底累积整体录音偏轻时的有效帧，避免 -35 dBFS 以下音频被固定静音门限全数跳过
+        low_psd = np.zeros(len(freqs), dtype=np.float64)
+        low_used = 0
         with sf.SoundFile(str(dubbing_file)) as audio:
             pos = 0
             while pos + nfft <= total and used < max_windows * 2:
                 audio.seek(pos)
                 seg = audio.read(nfft, dtype="float32", always_2d=True).mean(axis=1)
                 pos += step
-                # 跳过静音与极低声段，只统计有效说话帧
-                if float(np.sqrt(np.mean(seg ** 2))) < 0.015:
-                    continue
-                psd += np.abs(np.fft.rfft(seg * win)) ** 2
-                used += 1
+                frame_rms = float(np.sqrt(np.mean(seg ** 2)))
+                if frame_rms >= 0.015:
+                    psd += np.abs(np.fft.rfft(seg * win)) ** 2
+                    used += 1
+                elif frame_rms >= 0.002:
+                    low_psd += np.abs(np.fft.rfft(seg * win)) ** 2
+                    low_used += 1
+        if used < 5 and low_used > 0:
+            psd = psd + low_psd
+            used += low_used
         if used == 0:
             return 0.0
 
@@ -445,14 +461,75 @@ def build_reference_vocal_filter(
     return ",".join(chain), strength
 
 
+def compute_dubbing_floor_gain_db(dubbing_file: Path) -> float:
+    """抽样测量配音轨有效说话段 RMS，仅在明显偏轻时返回整轨纯线性补偿增益（dB）。"""
+    if not dubbing_file.is_file():
+        return 0.0
+    try:
+        import numpy as np
+        import soundfile as sf
+
+        info = sf.info(str(dubbing_file))
+        sr = info.samplerate
+        total = info.frames
+        win = max(1, int(sr * 0.05))
+        if sr <= 0 or total < win:
+            return 0.0
+
+        # 均匀抽样最多 400 个 50ms 窗覆盖全片，耗时约 0.1 秒
+        max_windows = 400
+        step = max(win, (total - win) // max_windows)
+        rms_vals: list[float] = []
+        with sf.SoundFile(str(dubbing_file)) as audio:
+            pos = 0
+            while pos + win <= total and len(rms_vals) < max_windows + 50:
+                audio.seek(pos)
+                seg = audio.read(win, dtype="float32", always_2d=True).mean(axis=1)
+                pos += step
+                val = float(np.sqrt(np.mean(seg * seg)))
+                if val > 1e-6:
+                    rms_vals.append(val)
+        if not rms_vals:
+            return 0.0
+
+        arr = np.array(rms_vals, dtype=np.float64)
+        p90 = float(np.percentile(arr, 90))
+        # 全轨无有效人声（纯静音/极低底噪）时绝不盲目拉高
+        if p90 < _DUBBING_SILENCE_GATE_MIN:
+            return 0.0
+        # 使用相对 p90 的自适应门限分离说话帧与停顿空白，兼容不同录音电平
+        gate = max(_DUBBING_SILENCE_GATE_MIN, p90 * 0.12)
+        active = arr[arr >= gate]
+        if active.size == 0:
+            return 0.0
+        active_rms = float(np.sqrt(np.mean(active * active)))
+        active_db = 20.0 * float(np.log10(active_rms))
+        if active_db >= _DUBBING_FLOOR_TRIGGER_DB:
+            return 0.0
+        gain_db = min(_DUBBING_FLOOR_MAX_GAIN_DB, max(0.0, _DUBBING_FLOOR_TARGET_DB - active_db))
+        return round(gain_db, 2)
+    except Exception:
+        return 0.0
+
+
 def build_dubbing_mix_filter(
     dubbing_file: Path,
     *,
     enhance_dubbing_audio: bool | str | int | None = DEFAULT_DUBBING_ENHANCE_MODE,
+    floor_gain_db: float | None = None,
 ) -> tuple[str, float]:
     """构造配音与背景音的混音滤镜链，按 off / standard / strong 档位调节防炸与圆润参数。"""
     mode = normalize_dubbing_enhance_mode(enhance_dubbing_audio)
+    gain_db = compute_dubbing_floor_gain_db(dubbing_file) if floor_gain_db is None else max(0.0, float(floor_gain_db))
     if mode == "off":
+        if gain_db > 0.0:
+            return (
+                f"[0:a]volume={gain_db:+.2f}dB,alimiter=limit=-1.5dB:attack=5:release=50:level=false[a0];"
+                "[1:a]volume=0.30[a1];"
+                "[a0][a1]amix=inputs=2:duration=longest:normalize=0,"
+                "alimiter=limit=-1.5dB:attack=5:release=50:level=false[aout]",
+                0.0,
+            )
         return (
             "[0:a]volume=1.0[a0];[1:a]volume=0.30[a1];"
             "[a0][a1]amix=inputs=2:duration=longest:normalize=0[aout]",
@@ -468,6 +545,11 @@ def build_dubbing_mix_filter(
             "highpass=f=80:p=2",
             "adeclip=w=55:o=75:a=10:t=8",
             "adeclick=w=55:o=75:a=2:t=1.8",
+        ]
+        if gain_db > 0.0:
+            # 在去削波修复后、动态控制前做整轨纯线性抬升，不压缩情绪起伏
+            chain.append(f"volume={gain_db:+.2f}dB")
+        chain.extend([
             f"equalizer=f=160:t=q:w=1.0:g={2.6 * effective:.2f}",
             f"equalizer=f=450:t=q:w=1.2:g={-1.6 * effective:.2f}",
             f"equalizer=f=2000:t=q:w=1.1:g={-4.0 * effective:.2f}",
@@ -475,7 +557,7 @@ def build_dubbing_mix_filter(
             f"equalizer=f=5500:t=q:w=1.4:g={-3.8 * effective:.2f}",
             f"treble=g={-4.5 * effective:.2f}:f=7000:t=q:w=0.7",
             f"deesser=i={0.22 + 0.36 * effective:.2f}:m={0.40 + 0.25 * effective:.2f}:f=0.42:s=o",
-        ]
+        ])
         # 软拐点动态压缩（knee 控制在 FFmpeg 合法上限 8.0 以内），更快拦截突峰并补偿响度
         threshold = -20.0 - 4.0 * effective
         ratio = 3.0 + 0.8 * effective
@@ -506,6 +588,9 @@ def build_dubbing_mix_filter(
     # 明显刺耳/过载时开启微爆裂修复
     if strength >= 0.35:
         chain.append("adeclick=w=55:o=75:a=2:t=2.0")
+    if gain_db > 0.0:
+        # 仅当配音整体偏轻时做纯线性底线补增益，保留完整语调与情绪动态
+        chain.append(f"volume={gain_db:+.2f}dB")
     # 仅在检测到上中频偏刺耳时按强度注入暖润塑形与动态去齿音，保证正常视频原汁原味
     if strength >= 0.15:
         chain.extend([
@@ -564,6 +649,7 @@ def merge_video(
         "add_subtitles": bool(add_subtitles),
         "enhance_dubbing_audio": enhance_mode,
         "video_encoder": video_encoder,
+        "audio_mix_version": _AUDIO_MIX_VERSION,
     }
     if final_video.exists():
         last_render = final_video.stat().st_mtime_ns
@@ -579,6 +665,7 @@ def merge_video(
                         "enhance_dubbing_audio": normalize_dubbing_enhance_mode(raw_state["enhance_dubbing_audio"]),
                         # 新字段出现之前的缓存均由 CPU H.264 渲染。
                         "video_encoder": raw_state.get("video_encoder", "cpu_h264"),
+                        "audio_mix_version": raw_state.get("audio_mix_version", 1),
                     }
             except ValueError:
                 cached_state = None
@@ -609,9 +696,13 @@ def merge_video(
     encoding = video_encoding(video_input, video_encoder)
     if log:
         log(encoding.description)
+    floor_gain_db = compute_dubbing_floor_gain_db(dubbing_input)
+    if log and floor_gain_db > 0.0:
+        log(f"配音轨整体响度偏低，混音前已线性补增益 {floor_gain_db:+.2f} dB")
     mix_filter, _ = build_dubbing_mix_filter(
         dubbing_input,
         enhance_dubbing_audio=enhance_mode,
+        floor_gain_db=floor_gain_db,
     )
     subprocess.run(
         [

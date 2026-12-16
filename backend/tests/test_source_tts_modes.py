@@ -47,6 +47,39 @@ def test_source_voice_references_stay_with_the_confirmed_speaker(tmp_path):
     assert refs[1][1] == rows[2]["src"]
 
 
+def test_source_voice_references_avoids_abnormally_quiet_or_clipping_clips(tmp_path):
+    """固定音色参考在理想时长窗内应避开异常轻声、削波和大片静音切片。"""
+    sr = 16000
+    rows = [
+        {"speaker": "spk-01", "src": "Very quiet outlier closest to 5.2s."},
+        {"speaker": "spk-01", "src": "Healthy clip near 5.2s."},
+        {"speaker": "spk-01", "src": "Another normal loudness clip."},
+        {"speaker": "spk-01", "src": "Clipping outlier right at 5.2s."},
+        {"speaker": "spk-01", "src": "Mostly silent clip right at 5.2s."},
+    ]
+
+    def _tone(seconds: float, amp: float) -> np.ndarray:
+        t = np.linspace(0, seconds, int(seconds * sr), endpoint=False, dtype=np.float32)
+        return (amp * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+
+    # 1 号最接近 5.2s（5.24s），但比同人中位数低约 9 dB（模拟 0171.wav 踩坑场景）
+    sf.write(tmp_path / "0001.wav", _tone(5.24, 0.015), sr)
+    # 2 号 5.14s，响度处于正常中位区间，应被选中
+    sf.write(tmp_path / "0002.wav", _tone(5.14, 0.045), sr)
+    # 3 号 4.80s，正常响度用于稳住中位数
+    sf.write(tmp_path / "0003.wav", _tone(4.80, 0.042), sr)
+    # 4 号恰好 5.20s，但存在削波（peak >= 0.99），应避开
+    sf.write(tmp_path / "0004.wav", np.clip(_tone(5.20, 1.2), -1.0, 1.0), sr)
+    # 5 号恰好 5.20s，但前 70% 为静音，应避开
+    sparse = np.zeros(int(5.20 * sr), dtype=np.float32)
+    sparse[int(3.8 * sr):] = _tone(1.4, 0.045)
+    sf.write(tmp_path / "0005.wav", sparse, sr)
+
+    refs = source_voice_references(rows, tmp_path, per_speaker=True, require_transcript=True)
+    assert all(ref_path.name == "0002.wav" for ref_path, _ in refs.values())
+    assert refs[1][1] == rows[1]["src"]
+
+
 def test_source_modes_default_to_diarization_without_changing_preset_mode():
     assert _task_diarization_mode({"tts_mode": INDEXTTS_MODE, "speaker_diarization": "off"}) == "off"
     for mode in (INDEXTTS_SOURCE_MODE, BREEZE_TTS_MODE):

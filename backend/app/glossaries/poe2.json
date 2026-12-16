@@ -2490,8 +2490,10 @@
     "Blind Targets when you Poison them": "使目标中毒时还会使其致盲",
     "Blocking Damage Poisons the Enemy as though dealing # Base Chaos Damage": "格挡伤害对敌人造成相当于 # 基础混沌伤害的中毒",
     "Blood Magic": "祭血术",
+    "Bloodmarked by Eldra": "被艾德拉的鲜血印记标记",
     "Bloodmarked by Komaki": "被科马基的鲜血印记标记",
     "Bloodmarked by Rithva": "被里斯瓦的鲜血印记标记",
+    "Bloodmarked by Sevira (Jewellery)": "被塞维拉的鲜血印记标记（饰品）",
     "Bolts Pierce # additional target": "弩箭穿透 # 个额外目标",
     "Bolts fired by Crossbow Attacks have #% chance to not expend Ammunition if you've Reloaded Recently": "若你近期内装填过弹药则获得 战弩攻击有 #% 几率不消耗弹药",
     "Bonded: # Life Regeneration per second": "羁绊： 生命每秒再生 #",
@@ -3039,6 +3041,7 @@
     "Flasks do not recover Life": "药剂无法回复生命",
     "Flasks gain # charges per Second": "药剂每秒获得 # 次充能",
     "Forgemark (Armour)": "熔炉印记（护甲）",
+    "Forgemark (Jewel)": "熔炉印记（珠宝）",
     "Forgemark (Jewellery)": "熔炉印记（饰品）",
     "Forgemark (Weapons)": "熔炉印记（武器）",
     "Fountains have #% chance to grant double Sacred Water": "喷泉有 #% 的几率提供双倍圣水",
@@ -3048,6 +3051,7 @@
     "Freezes targets with Opening Blows": "起手重击会冻结目标",
     "Fully Armour Broken enemies you kill with Hits Shatter": "你用击中击败的护甲完全破损敌人会击碎",
     "Gain # Daresso's Dance whenever you Consume a Frenzy Charge": "每当你消耗一个狂怒球，获得 # 点德瑞索之舞",
+    "Gain # Darkness on Hit with Chaos Skills": "使用混沌技能击中时获得 # 点黑暗",
     "Gain # Druidic Prowess when you Heavy Stun a Rare or Unique Enemy": "当你对稀有或传奇敌人造成重度晕眩时，获得 # 层 德鲁伊之威",
     "Gain # Fragile Regrowth each second": "每秒获得 # 层脆弱重生",
     "Gain # Guard for 0.5 seconds per Combo expended when using Skills": "使用技能时，每消耗一个连击，获得 # 层 防卫，持续 0.5 秒",
@@ -3111,6 +3115,7 @@
     "Gain 1 Dark Whisper every second there is a Cursed Enemy in your Presence": "若你在场范围内有一个被诅咒的敌人，则每秒获得 1 个暗言",
     "Gain 1 Druidic Prowess for every 20 total Rage spent": "每消耗总计 20 点怒火，获得 1 点德鲁伊之力",
     "Gain 1 Endurance Charge on reaching Low Life, only once every 2 seconds": "低血时获得 1 个耐力球，每 2 秒只能获得一次",
+    "Gain 1 Entropic Wasting every # seconds if you haven't Perfectly Timed a Skill Recently": "若你近期未以完美时机使用技能，每 # 秒获得 1 层熵能耗散",
     "Gain 1 Explosive Rhythm every # time you use a Grenade Skill Remove all Explosive Rhythm on reaching 10 to gain Explosive Fervour for 10 Seconds": "每使用 # 次榴弹技能，获得 1 层爆破韵律 达到 10 层时，移除所有爆破韵律并获得持续 10 秒的爆破热忱",
     "Gain 1 Fear Incarnate when you Cull a target": "终结敌人时，获得 1 个恐惧化身",
     "Gain 1 Frenzy Charge every # second while at maximum Sacrificial Flame": "奉献之焰达到上限时，每 # 秒获得 1 个狂怒球",
@@ -3406,6 +3411,7 @@
     "Grants Skill: Level # Oaksworn Flame": "获得技能: 等级 # 橡誓之焰",
     "Grants Skill: Level # Overwhelming Presence": "获得技能: 等级 # 压迫气场",
     "Grants Skill: Level # Parry": "获得技能: 等级 # 招架",
+    "Grants Skill: Level # Perfect Draw": "获得技能: 等级 # 居合斩",
     "Grants Skill: Level # Perfect Squall": "获得技能: 等级 # 完美风暴",
     "Grants Skill: Level # Phantasmal Arrow": "获得技能: 等级 # 幻灵箭",
     "Grants Skill: Level # Pinnacle of Power": "获得技能: 等级 # 力量巅峰",
@@ -3766,6 +3772,7 @@
     "Lose #% of maximum Life per second": "每秒失去生命上限的 #%",
     "Lose #% of maximum Life per second while Sprinting": "奔跑时，每秒损失生命上限的 #%",
     "Lose #% of maximum Life per second while you have a Soul": "当你有灵魂时，每秒失去生命上限的 #%",
+    "Lose all Entropic Wasting when you Perfectly Time a Skill": "你以完美时机使用技能时，失去全部熵能耗散",
     "Lose all Power Charges on reaching maximum Power Charges": "暴击球达到上限时，失去所有的暴击球",
     "Lose all Rage on reaching Maximum Rage": "达到怒火上限时失去所有怒火",
     "Lose all Rage when you use a Warcry to empower 1 additional Attack per # Rage Lost": "使用战吼时失去全部怒火，每失去 # 点怒火，额外强化 1 次攻击",
@@ -3773,6 +3780,7 @@
     "Losing Life causes you to gain that much Corrupted Blood": "损失生命时，你会获得等量的腐化之血",
     "Lunar Blessing remains active in Bear and Wyvern Forms": "月神赐福在熊和飞龙形态下仍然生效",
     "Maim on Critical Hit": "暴击造成瘫痪",
+    "Maintain Ready Stance when you Parry": "招架时保持预备姿态",
     "Mana Flasks gain # charges per Second": "魔力药剂每秒获得 # 次充能",
     "Mana Flasks used while on Low Mana apply Recovery Instantly": "低魔时使用魔力药剂立即回复",
     "Mana Leech recovers based on Lightning Damage as well as Physical Damage": "魔力偷取回复量由闪电伤害和物理伤害决定",
@@ -4098,6 +4106,8 @@
     "Passives in Radius of Wildsurge Incantation can be Allocated without being connected to your tree": "野性涌动咒言范围内的天赋可以在 未连结至天赋树的情况下配置",
     "Passives in Radius of Withering Disintegration can be Allocated without being connected to your tree": "枯萎崩解范围内的天赋可以在 未连结至天赋树的情况下配置",
     "Passives in Radius of Zealot's Oath can be Allocated without being connected to your tree": "狂热誓言范围内的天赋可以在 未连结至天赋树的情况下配置",
+    "Perfect Forgemark (Jewellery)": "完美熔炉印记（饰品）",
+    "Perfect Forgemark (Weapons)": "完美熔炉印记（武器）",
     "Physical Damage from Hits also Contributes to Chill Magnitude": "击中造成的物理伤害也会作用于冰缓强度",
     "Physical Damage from Hits also Contributes to Shock Chance": "击中造成的物理伤害也会作用于感电几率",
     "Physical Damage is Pinning": "物理伤害可以造成定身",
@@ -4445,7 +4455,9 @@
     "Strikes deal Splash Damage": "打击造成溅射伤害",
     "Stun Threshold is Doubled while Blocking": "格挡时，晕眩阈值翻倍",
     "Surprise enemies in your Presence when you break Stealth": "打破潜行状态时，使在场的敌人惊愕",
+    "Sword Skills Convert #% of Physical Damage to Chaos Damage": "剑技能将 #% 的物理伤害转化为混沌伤害",
     "Sword Skills used from Ready Stance have #% chance to be Echoed": "在就绪姿态下使用的剑类技能有 #% 的几率被回响",
+    "Take # Chaos Damage per second per Entropic Wasting while not on Low Life": "未处于低血时，每层熵能耗散每秒受到 # 点混沌伤害",
     "Take # Chaos damage per second per Endurance Charge": "每个耐力球每秒受到 # 点混沌伤害",
     "Take # Fire Damage when you Ignite an Enemy": "每点燃 1 个敌人，则受到 # 火焰伤害",
     "Take #% of Mana Costs you pay for Skills as Physical Damage": "受到相当于技能消耗魔力的 #% 的物理伤害",
@@ -4831,7 +4843,7 @@
     },
     {
       "category": "unique",
-      "matched_records": 508,
+      "matched_records": 509,
       "urls": [
         "https://poe2db.tw/us/Unique_item",
         "https://poe2db.tw/cn/Unique_item"
@@ -4913,7 +4925,7 @@
     },
     {
       "category": "trade_stats",
-      "matched_records": 8526,
+      "matched_records": 8578,
       "urls": [
         "https://www.pathofexile.com/api/trade2/data/stats",
         "https://poe.game.qq.com/api/trade2/data/stats"
@@ -9565,6 +9577,7 @@
     "Window of Opportunity I": "大好时机 I",
     "Window of Opportunity II": "大好时机 II",
     "Window to Paradise": "乐土之窗",
+    "Windripper": "裂风",
     "Windscream": "恶风足迹",
     "Wing Blast": "烈风吹袭",
     "Winged Fiend": "飞翼狂魔",
@@ -9655,5 +9668,5 @@
     "[DNT-UNUSED] Totemic Aegis": "敬请期待",
     "[DNT-UNUSED] Wendigos Authority": "敬请期待"
   },
-  "updated_utc": "2026-12-14T16:19:11+00:00"
+  "updated_utc": "2026-12-15T16:16:47+00:00"
 }

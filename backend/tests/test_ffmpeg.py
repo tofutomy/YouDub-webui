@@ -299,6 +299,53 @@ def test_build_dubbing_mix_filter_adapts_to_audio_harshness(tmp_path):
     assert off_filter == off_str_filter == "[0:a]volume=1.0[a0];[1:a]volume=0.30[a1];[a0][a1]amix=inputs=2:duration=longest:normalize=0[aout]"
 
 
+def test_dubbing_floor_gain_lifts_only_quiet_tracks_without_boosting_silence(tmp_path):
+    """验证混音前纯线性底线补增益：正常轨零改动、偏轻轨等比抬升且防削波、纯静音轨不放大。"""
+    import numpy as np
+    import soundfile as sf
+
+    sr = 48000
+    t = np.linspace(0, 1.0, sr, endpoint=False, dtype=np.float32)
+
+    # 正常音量（RMS 约 -19.5 dBFS）：不应触发补增益
+    normal_wav = tmp_path / "normal.wav"
+    sf.write(normal_wav, 0.15 * np.sin(2 * np.pi * 400 * t), sr)
+    assert ffmpeg.compute_dubbing_floor_gain_db(normal_wav) == 0.0
+    normal_filter, _ = ffmpeg.build_dubbing_mix_filter(normal_wav, enhance_dubbing_audio="standard")
+    assert "volume=+" not in normal_filter
+
+    # 偏轻配音轨（有效段 RMS 约 -35.5 dBFS，穿插静音停顿）：应触发约 +15 dB 纯线性抬升
+    quiet_wav = tmp_path / "quiet.wav"
+    speech = 0.0237 * np.sin(2 * np.pi * 400 * t)
+    silence = np.zeros(sr // 2, dtype=np.float32)
+    sf.write(quiet_wav, np.concatenate([speech, silence, speech]), sr)
+    gain_db = ffmpeg.compute_dubbing_floor_gain_db(quiet_wav)
+    assert 13.5 <= gain_db <= 16.5
+
+    std_filter, _ = ffmpeg.build_dubbing_mix_filter(quiet_wav, enhance_dubbing_audio="standard")
+    assert f"volume=+{gain_db:.2f}dB" in std_filter
+    assert std_filter.index("adeclip=") < std_filter.index(f"volume=+{gain_db:.2f}dB") < std_filter.index("acompressor=")
+
+    off_filter, _ = ffmpeg.build_dubbing_mix_filter(quiet_wav, enhance_dubbing_audio="off")
+    assert f"volume=+{gain_db:.2f}dB" in off_filter
+    assert "alimiter=limit=-1.5dB" in off_filter
+
+    # 纯静音与极低底噪轨（< -60 dBFS）：严禁放大底噪
+    silent_wav = tmp_path / "silent.wav"
+    sf.write(silent_wav, np.zeros(sr, dtype=np.float32), sr)
+    assert ffmpeg.compute_dubbing_floor_gain_db(silent_wav) == 0.0
+
+    # 偏轻但上中频刺耳的人声仍能正确识别刺耳度（不被 0.015 固定门限全部跳过）
+    quiet_harsh_wav = tmp_path / "quiet_harsh.wav"
+    quiet_harsh = (
+        0.008 * np.sin(2 * np.pi * 400 * t)
+        + 0.012 * np.sin(2 * np.pi * 2200 * t)
+        + 0.010 * np.sin(2 * np.pi * 3800 * t)
+    )
+    sf.write(quiet_harsh_wav, quiet_harsh, sr)
+    assert ffmpeg.analyze_dubbing_harshness(quiet_harsh_wav) > 0.8
+
+
 def test_merge_video_rerenders_when_enhance_option_toggles(monkeypatch, tmp_path):
     """验证切换配音修复档位后重跑 merge_video 不会误用旧的成片缓存。"""
     session = tmp_path / "session"

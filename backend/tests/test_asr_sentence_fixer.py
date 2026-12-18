@@ -506,3 +506,41 @@ def test_resegment_repairs_forced_aligner_spurious_period_and_splits_at_real_pau
         " ".join(tokens_a) + " " + " ".join(tokens_b1),
         " ".join(tokens_b2) + ".",
     ]
+
+
+def test_resegment_preserves_period_after_pronoun_determiner_before_new_sentence(tmp_path):
+    """以 this/that/each 等可作代词收尾的完整句，下句首字母大写时不应被误判为伪句号并合并。"""
+    tokens_a = ["It's", "just", "like", "this", "little", "stab,", "and", "you", "really", "don't", "want", "to", "miss", "this."]
+    tokens_b = ["So,", "Ancestral", "Call", "gives", "some", "clones", "that", "help", "you", "stab", "as", "well."]
+    words_a = _whisper_words(tokens_a, 1000, 180)
+    words_b = _whisper_words(tokens_b, words_a[-1]["end_time"] + 50, 220)
+    utts = [
+        {"text": " ".join(tokens_a), "start_time": words_a[0]["start_time"], "end_time": words_a[-1]["end_time"], "words": words_a},
+        {"text": " ".join(tokens_b), "start_time": words_b[0]["start_time"], "end_time": words_b[-1]["end_time"], "words": words_b},
+    ]
+    asr_file, session = _write_asr(tmp_path, utts, duration=10000)
+
+    fixed = asr_sentence_fixer.fix_asr_sentences(asr_file, session, start_pad=0, end_pad=0)
+    out = json.loads(fixed.read_text(encoding="utf-8"))["result"]["utterances"]
+
+    assert [u["text"] for u in out] == [
+        " ".join(tokens_a),
+        " ".join(tokens_b),
+    ]
+
+    # 下句首词为小写时（如 "I like this." | "sword very much."），仍应剥离伪句号并接回
+    tokens_c = ["I", "really", "like", "this."]
+    tokens_d = ["sword", "for", "bossing."]
+    words_c = _whisper_words(tokens_c, 0, 200)
+    words_d = _whisper_words(tokens_d, words_c[-1]["end_time"] + 80, 220)
+    asr_file2, session2 = _write_asr(
+        tmp_path / "lower_case",
+        [
+            {"text": " ".join(tokens_c), "start_time": words_c[0]["start_time"], "end_time": words_c[-1]["end_time"], "words": words_c},
+            {"text": " ".join(tokens_d), "start_time": words_d[0]["start_time"], "end_time": words_d[-1]["end_time"], "words": words_d},
+        ],
+        duration=5000,
+    )
+    fixed2 = asr_sentence_fixer.fix_asr_sentences(asr_file2, session2, start_pad=0, end_pad=0)
+    out2 = json.loads(fixed2.read_text(encoding="utf-8"))["result"]["utterances"]
+    assert [u["text"] for u in out2] == ["I really like this sword for bossing."]

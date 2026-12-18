@@ -40,6 +40,8 @@ const messages: Record<UiLanguage, Messages> = {
     },
     home: {
       createTitle: "Create new task",
+      manageTasks: "Manage tasks",
+      taskTabs: "Tasks",
       youtubeLabel: "YouTube URL",
       bilibiliLabel: "Bilibili URL",
       localVideoLabel: "Upload video file",
@@ -372,6 +374,8 @@ const messages: Record<UiLanguage, Messages> = {
     },
     home: {
       createTitle: "新建任务",
+      manageTasks: "管理任务",
+      taskTabs: "任务",
       youtubeLabel: "YouTube 链接",
       bilibiliLabel: "Bilibili 链接",
       localVideoLabel: "上传视频文件",

@@ -92,6 +92,7 @@ export type Task = {
   validate_translation: number | null
   tts_mode: string | null
   breeze_emotion_engine: BreezeEmotionEngine | null
+  drama3_long_reference?: number | null
   tts_short_ref_window: number | null
   tts_text_normalize: number | null
   translate_provider_id: string | null
@@ -163,6 +164,7 @@ export type StageConfig = {
   validate_translation: boolean
   tts_mode: string
   breeze_emotion_engine: BreezeEmotionEngine
+  drama3_long_reference: boolean
   tts_short_ref_window: boolean
   tts_text_normalize: boolean
   translate_provider_id: string
@@ -196,6 +198,7 @@ export type TaskConfigFieldSchema = {
   keys: string[]
   type: string
   scope: string
+  visible_when?: Partial<StageConfig>
   label: LocalizedText
   hint?: LocalizedText
   default: unknown

@@ -19,6 +19,7 @@ _BOOL_TO_INT = frozenset({
     "stop_after_translate",
     "filter_fillers",
     "merge_short_sentences",
+    "drama3_long_reference",
     "tts_short_ref_window",
     "tts_text_normalize",
 })
@@ -35,6 +36,7 @@ class TaskConfig(BaseModel):
     validate_translation: bool | None = None
     tts_mode: str | None = None
     breeze_emotion_engine: BreezeEmotionEngine | None = None
+    drama3_long_reference: bool | None = None
     tts_short_ref_window: bool | None = None
     tts_text_normalize: bool | None = None
     translate_provider_id: str | None = None
@@ -111,6 +113,7 @@ class TaskConfig(BaseModel):
             validate_translation=bool(task.get("validate_translation")),
             tts_mode=task.get("tts_mode"),
             breeze_emotion_engine=normalize_breeze_emotion_engine(task.get("breeze_emotion_engine")),
+            drama3_long_reference=bool(task.get("drama3_long_reference")),
             tts_short_ref_window=task.get("tts_short_ref_window") != 0,
             tts_text_normalize=bool(task.get("tts_text_normalize")),
             translate_provider_id=task.get("translate_provider_id"),

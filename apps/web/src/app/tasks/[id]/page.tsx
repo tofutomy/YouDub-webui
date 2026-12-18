@@ -140,7 +140,7 @@ export default function TaskDetailPage({ params }: { params: Promise<{ id: strin
     setDeleteError("")
     try {
       await deleteTask(id)
-      router.replace("/")
+      router.replace("/?tab=manage")
     } catch (err) {
       setDeleteError(err instanceof Error ? err.message : t.task.deleteError)
       setDeleting(false)
@@ -301,7 +301,7 @@ export default function TaskDetailPage({ params }: { params: Promise<{ id: strin
     return (
       <main className="min-h-screen bg-[linear-gradient(135deg,#fff5f5_0%,#f2fbff_48%,#fff4fa_100%)] text-foreground">
         <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8">
-          <AppHeader backHref="/" />
+          <AppHeader backHref="/?tab=manage" />
           <Card>
             <CardContent className="px-6 py-10 text-sm text-red-600">{error}</CardContent>
           </Card>
@@ -313,7 +313,7 @@ export default function TaskDetailPage({ params }: { params: Promise<{ id: strin
   return (
     <main className="min-h-screen bg-[linear-gradient(135deg,#fff5f5_0%,#f2fbff_48%,#fff4fa_100%)] text-foreground">
       <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8">
-        <AppHeader backHref="/" />
+        <AppHeader backHref="/?tab=manage" />
 
         <Card>
           <CardHeader className="gap-3">

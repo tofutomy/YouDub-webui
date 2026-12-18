@@ -69,6 +69,9 @@ export function TaskConfigSchemaField({
   const { language } = useI18n()
   const domId = useId()
   const record = config as unknown as Record<string, unknown>
+  if (field.visible_when && Object.entries(field.visible_when).some(([key, value]) => record[key] !== value)) {
+    return null
+  }
   const label = localizedText(field.label, language)
   const hint = localizedText(field.hint, language)
 

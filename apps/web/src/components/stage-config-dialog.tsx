@@ -58,13 +58,12 @@ export function StageConfigDialog({
         {stageName && schemaFields && schemaFields.length > 0 ? (
           <div className="space-y-4">
             {schemaFields.map((field) => (
-              <div key={field.id}>
-                <TaskConfigSchemaField
-                  field={field}
-                  config={config}
-                  onChange={onConfigChange}
-                />
-              </div>
+              <TaskConfigSchemaField
+                key={field.id}
+                field={field}
+                config={config}
+                onChange={onConfigChange}
+              />
             ))}
           </div>
         ) : stageName && fields ? (

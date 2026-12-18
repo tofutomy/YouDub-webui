@@ -72,6 +72,7 @@ def create_task(
     tts_text_normalize: bool = False,
     breeze_emotion_engine: str | None = DEFAULT_BREEZE_EMOTION_ENGINE,
     video_encoder: VideoEncoder = DEFAULT_VIDEO_ENCODER,
+    drama3_long_reference: bool = False,
 ) -> str:
     new_id = task_id or str(uuid.uuid4())
     created_at = now_iso()
@@ -81,10 +82,10 @@ def create_task(
     with connect() as conn:
         conn.execute(
             """
-            INSERT INTO tasks (id, url, status, current_stage, created_at, asr_language, target_language, add_subtitles, enhance_dubbing_audio, asr_model, translate_mode, validate_translation, tts_mode, translate_provider_id, stop_after_translate, filter_fillers, demucs_model, demucs_shifts, storage_workdir, firefox_profile, translation_glossary, translation_terms, merge_short_sentences, tts_short_ref_window, tts_text_normalize, breeze_emotion_engine, speaker_diarization, updated_at, video_encoder)
-            VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO tasks (id, url, status, current_stage, created_at, asr_language, target_language, add_subtitles, enhance_dubbing_audio, asr_model, translate_mode, validate_translation, tts_mode, translate_provider_id, stop_after_translate, filter_fillers, demucs_model, demucs_shifts, storage_workdir, firefox_profile, translation_glossary, translation_terms, merge_short_sentences, tts_short_ref_window, tts_text_normalize, breeze_emotion_engine, speaker_diarization, updated_at, video_encoder, drama3_long_reference)
+            VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (new_id, url, STAGES[0].name, created_at, asr_language, target_language, int(add_subtitles), enhance_mode, asr_model, translate_mode, int(validate_translation), tts_mode, translate_provider_id, int(stop_after_translate), int(filter_fillers), demucs_model, demucs_shifts, storage_workdir, firefox_profile, translation_glossary, translation_terms, int(merge_short_sentences), int(tts_short_ref_window), int(tts_text_normalize), emotion_engine, diarization_mode, now_iso(timespec="microseconds"), video_encoder),
+            (new_id, url, STAGES[0].name, created_at, asr_language, target_language, int(add_subtitles), enhance_mode, asr_model, translate_mode, int(validate_translation), tts_mode, translate_provider_id, int(stop_after_translate), int(filter_fillers), demucs_model, demucs_shifts, storage_workdir, firefox_profile, translation_glossary, translation_terms, int(merge_short_sentences), int(tts_short_ref_window), int(tts_text_normalize), emotion_engine, diarization_mode, now_iso(timespec="microseconds"), video_encoder, int(drama3_long_reference)),
         )
         conn.executemany(
             """
@@ -322,6 +323,7 @@ _TASK_WRITABLE_FIELDS = frozenset({
     "add_subtitles", "video_encoder", "enhance_dubbing_audio", "asr_model", "stop_requested", "translate_mode",
     "validate_translation", "tts_mode", "tts_short_ref_window", "tts_text_normalize", "breeze_emotion_engine", "translate_provider_id", "translation_glossary", "translation_terms",
     "stop_after_translate", "filter_fillers", "merge_short_sentences", "speaker_diarization", "demucs_model", "demucs_shifts",
+    "drama3_long_reference",
 })
 _STAGE_WRITABLE_FIELDS = frozenset({
     "label", "status", "progress", "started_at", "completed_at",

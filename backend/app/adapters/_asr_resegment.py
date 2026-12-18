@@ -119,9 +119,15 @@ _EN_MODAL_OR_AUX_BEFORE_ADVERB = frozenset({
     "do", "does", "did", "to", "just", "not",
 })
 
+# 可作代词或宾语独立结束句子的限定词（如 "miss this." / "one each." / "not enough for that."），
+# 不可无条件视为伪句号，仅在下一句首词为小写时按悬空词候选处理
+_EN_ENDING_CAPABLE_DETERMINERS = frozenset({
+    "this", "that", "these", "those", "some", "any", "each", "another", "no", "his", "her",
+})
+
 # 英文必然未完结的词尾（即便下一块被 ASR 大写首字母，末尾孤立句号也应视为伪句号）
 _EN_ALWAYS_DANGLING_TAILS = (
-    _EN_DETERMINERS
+    (_EN_DETERMINERS - _EN_ENDING_CAPABLE_DETERMINERS)
     | _EN_PREPOSITIONS
     | _EN_CONJUNCTIONS
     | frozenset({
@@ -684,7 +690,7 @@ def _has_spurious_period_split(prev_text: str, next_text: str) -> bool:
         return True
     prev = _normalize_word_token(tokens[-2]) if len(tokens) >= 2 else ""
     if nxt[0].islower():
-        if last in _EN_AUX_AND_MODIFIERS:
+        if last in _EN_AUX_AND_MODIFIERS or last in _EN_ENDING_CAPABLE_DETERMINERS:
             return True
         return last.endswith("ly") and len(last) >= 5 and prev in _EN_MODAL_OR_AUX_BEFORE_ADVERB
     # 下一块首词被 ASR 独立大写时，仅对高置信度伪句号（情态+副词、系动词+分词）放行

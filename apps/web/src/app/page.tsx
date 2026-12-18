@@ -1,7 +1,9 @@
 "use client"
 
 import Link from "next/link"
-import { ChangeEvent, FormEvent, useEffect, useRef, useState } from "react"
+import { useSearchParams } from "next/navigation"
+import { ChangeEvent, FormEvent, Suspense, useEffect, useRef, useState } from "react"
+import { Tabs } from "@base-ui/react/tabs"
 import { ChevronRight, Play, Save, Upload } from "lucide-react"
 
 import {
@@ -31,7 +33,7 @@ import {
 } from "@/lib/stage-config"
 import type { StageConfig } from "@/lib/api"
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import {
   Card,
   CardContent,
@@ -162,9 +164,20 @@ function getPageNumbers(current: number, totalPages: number): (number | "...")[]
 }
 
 export default function Home() {
+  return (
+    <Suspense>
+      <TaskTabs />
+    </Suspense>
+  )
+}
+
+function TaskTabs() {
   const { activeTasksText, language, stageLabel, statusLabel, t, paginationTotalText, paginationPageInfoText } = useI18n()
+  const searchParams = useSearchParams()
+  const activeTab = searchParams.get("tab") === "manage" ? "manage" : "create"
   const { schema } = useTaskConfigSchema()
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const manageTabRef = useRef<HTMLButtonElement>(null)
   const [userEdited, setUserEdited] = useState(false)
   const [youtubeUrl, setYoutubeUrl] = useState("")
   const [bilibiliUrl, setBilibiliUrl] = useState("")
@@ -198,7 +211,7 @@ export default function Home() {
   const [refresh, setRefresh] = useState(0)
   const [history, setHistory] = useState<{ key: string; tasks: TaskSummary[]; total: number; active: number } | null>(null)
   const [historyError, setHistoryError] = useState<{ key: string; message: string } | null>(null)
-  const [error, setError] = useState("")
+  const [error, setError] = useState<{ message: string; position: "top" | "bottom" } | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [defaultConfigSaved, setDefaultConfigSaved] = useState(false)
   const [page, setPage] = useState(1)
@@ -208,6 +221,21 @@ export default function Home() {
   const total = result?.total ?? 0
   const tasks = result?.tasks ?? []
   const hasFilters = Boolean(filters.q || filters.stage || filters.status || filters.direction)
+
+  function changeTab(value: Tabs.Tab.Value) {
+    const url = new URL(window.location.href)
+    const currentTab = url.searchParams.get("tab") === "manage" ? "manage" : "create"
+    if (value === currentTab) return false
+    if (value === "manage") {
+      url.searchParams.set("tab", "manage")
+    } else {
+      url.searchParams.delete("tab")
+    }
+    // 同步地址栏，刷新或从详情返回时可直接进入任务列表。
+    window.history.replaceState(null, "", url)
+    window.scrollTo(0, 0)
+    return true
+  }
 
   function changeFilters(patch: Partial<typeof filters>) {
     setFilters((current) => ({ ...current, ...patch }))
@@ -257,24 +285,30 @@ export default function Home() {
   }, [])
 
   function selectLocalFile(event: ChangeEvent<HTMLInputElement>) {
-    setError("")
+    setError(null)
     setLocalFile(event.target.files?.[0] || null)
   }
 
   function saveDefaultConfig() {
-    setError("")
+    setError(null)
     try {
-      window.localStorage.setItem(DEFAULT_TASK_CONFIG_STORAGE_KEY, JSON.stringify(config))
+      window.localStorage.setItem(
+        DEFAULT_TASK_CONFIG_STORAGE_KEY,
+        JSON.stringify({ ...config, drama3_long_reference: DEFAULT_STAGE_CONFIG.drama3_long_reference }),
+      )
       setDefaultConfigSaved(true)
     } catch (err) {
       setDefaultConfigSaved(false)
-      setError(err instanceof Error ? err.message : t.home.defaultConfigSaveError)
+      setError({ message: err instanceof Error ? err.message : t.home.defaultConfigSaveError, position: "bottom" })
     }
   }
 
   async function submitTask(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    setError("")
+    if (submitting) return
+    const submitter = (event.nativeEvent as SubmitEvent).submitter
+    const position = submitter?.getAttribute("data-submit-position") === "top" ? "top" : "bottom"
+    setError(null)
     setDefaultConfigSaved(false)
     const submittedUrl = youtubeUrl.trim() || bilibiliUrl.trim()
     const submittedPath = localPath.trim().replace(/^["']|["']$/g, "")
@@ -290,8 +324,11 @@ export default function Home() {
       }
       setPage(1)
       setRefresh((value) => value + 1)
+      if (changeTab("manage")) {
+        manageTabRef.current?.focus({ preventScroll: true })
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : t.home.createError)
+      setError({ message: err instanceof Error ? err.message : t.home.createError, position })
     } finally {
       setSubmitting(false)
     }
@@ -304,6 +341,21 @@ export default function Home() {
   const hasLocalPath = Boolean(localPath.trim())
   const canSubmit = Boolean((hasUrl || hasLocalFile || hasLocalPath) && !submitting)
 
+  function renderSubmitButton(position: "top" | "bottom") {
+    return (
+      <Button type="submit" data-submit-position={position} disabled={!canSubmit}>
+        {(hasLocalFile || hasLocalPath) ? <Upload className="size-4" /> : <Play className="size-4" />}
+        {submitting ? t.home.submitting : t.home.createTask}
+      </Button>
+    )
+  }
+
+  const errorNotice = error?.message && (
+    <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+      {error.message}
+    </div>
+  )
+
   const sectionLabelKey: Record<string, string> = {
     separate: t.home.separateModeLabel,
     translate: t.home.groupTranslate,
@@ -315,15 +367,27 @@ export default function Home() {
 
   return (
     <main className="min-h-screen bg-[linear-gradient(135deg,#fff5f5_0%,#f2fbff_48%,#fff4fa_100%)] text-foreground">
-      <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8">
+      <Tabs.Root value={activeTab} onValueChange={changeTab} className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8">
         <AppHeader />
 
-        <Card>
-          <CardHeader>
-            <CardTitle>{t.home.createTitle}</CardTitle>
-          </CardHeader>
+        <Tabs.List aria-label={t.home.taskTabs} className="inline-flex w-fit gap-1 rounded-xl bg-muted p-1">
+          <Tabs.Tab value="create" className={buttonVariants({ variant: activeTab === "create" ? "default" : "ghost", size: "lg" })}>
+            {t.home.createTitle}
+          </Tabs.Tab>
+          <Tabs.Tab ref={manageTabRef} value="manage" className={buttonVariants({ variant: activeTab === "manage" ? "default" : "ghost", size: "lg" })}>
+            {t.home.manageTasks}
+          </Tabs.Tab>
+        </Tabs.List>
+
+        {/* 保留表单节点，切换页签时已选择的本地文件仍可继续提交。 */}
+        <Tabs.Panel value="create" keepMounted render={<Card />}>
           <CardContent>
             <form onSubmit={submitTask} className="space-y-6">
+              <div className="space-y-2">
+                <div className="flex justify-end">{renderSubmitButton("top")}</div>
+                {error?.position === "top" && errorNotice}
+              </div>
+
               {/* Input source */}
               <div className="space-y-4">
                 <div className="space-y-2">
@@ -383,13 +447,12 @@ export default function Home() {
                         <Separator className="flex-1" />
                       </div>
                       {section.fields.map((field) => (
-                        <div key={field.id}>
-                          <TaskConfigSchemaField
-                            field={field}
-                            config={config}
-                            onChange={updateConfig}
-                          />
-                        </div>
+                        <TaskConfigSchemaField
+                          key={field.id}
+                          field={field}
+                          config={config}
+                          onChange={updateConfig}
+                        />
                       ))}
                     </div>
                   )
@@ -430,23 +493,16 @@ export default function Home() {
                     <Save className="size-4" />
                     {t.home.saveDefaultConfig}
                   </Button>
-                  <Button type="submit" disabled={!canSubmit}>
-                    {(hasLocalFile || hasLocalPath) ? <Upload className="size-4" /> : <Play className="size-4" />}
-                    {submitting ? t.home.submitting : t.home.createTask}
-                  </Button>
+                  {renderSubmitButton("bottom")}
                 </div>
               </div>
             </form>
 
-            {error ? (
-              <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
-                {error}
-              </div>
-            ) : null}
+            {error?.position === "bottom" && <div className="mt-4">{errorNotice}</div>}
           </CardContent>
-        </Card>
+        </Tabs.Panel>
 
-        <Card>
+        <Tabs.Panel value="manage" render={<Card />}>
           <CardHeader>
             <CardTitle>{t.home.taskHistory}{result && ` (${total})`}</CardTitle>
             <div className="mt-2 space-y-3">
@@ -566,8 +622,8 @@ export default function Home() {
               </div>
             )}
           </CardContent>
-        </Card>
-      </div>
+        </Tabs.Panel>
+      </Tabs.Root>
     </main>
   )
 }

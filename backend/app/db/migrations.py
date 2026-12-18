@@ -169,6 +169,8 @@ def init_db() -> None:
             WHERE speaker_diarization IS NULL OR typeof(speaker_diarization) = 'integer'
             """
         )
+        if "drama3_long_reference" not in task_columns:
+            conn.execute("ALTER TABLE tasks ADD COLUMN drama3_long_reference INTEGER NOT NULL DEFAULT 0")
         if "tts_short_ref_window" not in task_columns:
             # 短句参考音频扩窗默认开启，用于稳住短参考句的音色一致性
             conn.execute("ALTER TABLE tasks ADD COLUMN tts_short_ref_window INTEGER NOT NULL DEFAULT 1")

@@ -189,4 +189,9 @@ apps/web/.env*
 # Python
 backend/.pytest_cache/
 backend/.mypy_cache/
+pytest-of-*/
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
 examples/

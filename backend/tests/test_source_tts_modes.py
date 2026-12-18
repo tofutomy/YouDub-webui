@@ -80,6 +80,32 @@ def test_source_voice_references_avoids_abnormally_quiet_or_clipping_clips(tmp_p
     assert refs[1][1] == rows[1]["src"]
 
 
+def test_source_voice_references_prefers_only_healthy_unjoined_long_sentences(tmp_path):
+    rows = [
+        {"speaker": "spk-01", "src": "A short reference."},
+        {"speaker": "spk-01", "src": "A complete long reference.”"},
+        {"speaker": "spk-01", "src": "A joined reference.", "dubbing_joined": True},
+        {"speaker": "spk-01", "src": "An unfinished reference..."},
+        {"speaker": "spk-01", "src": "A clipped reference."},
+        {"speaker": "spk-02", "src": "A short reference for the second speaker."},
+        {"speaker": "spk-02", "src": "A very quiet long reference."},
+        {"speaker": "spk-02", "src": "A clean reference beyond the preferred duration."},
+    ]
+    sr = 16000
+    durations = (5.2, 9.52, 9.5, 9.5, 9.5, 5.2, 9.5, 11.52)
+    amplitudes = (0.1, 0.1, 0.1, 0.1, 1.0, 0.1, 0.025, 0.1)
+    for index, (duration, amplitude) in enumerate(zip(durations, amplitudes, strict=True), 1):
+        sf.write(tmp_path / f"{index:04d}.wav", np.full(round(duration * sr), amplitude), sr)
+
+    default = source_voice_references(rows, tmp_path, per_speaker=True, require_transcript=True)
+    preferred = source_voice_references(
+        rows, tmp_path, per_speaker=True, require_transcript=True, prefer_long_reference=True,
+    )
+    assert [default[i][0].name for i in range(1, 9)] == ["0001.wav"] * 5 + ["0006.wav"] * 3
+    assert [preferred[i][0].name for i in range(1, 9)] == ["0002.wav"] * 5 + ["0006.wav"] * 3
+    assert preferred[1][1] == rows[1]["src"]
+
+
 def test_source_modes_default_to_diarization_without_changing_preset_mode():
     assert _task_diarization_mode({"tts_mode": INDEXTTS_MODE, "speaker_diarization": "off"}) == "off"
     for mode in (INDEXTTS_SOURCE_MODE, BREEZE_TTS_MODE):

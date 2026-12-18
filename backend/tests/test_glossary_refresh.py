@@ -294,3 +294,17 @@ def test_core_refresh_helpers_parse_areas_npcs_notables_and_d4_mercenaries():
         "bountyHunter": "Subo",
         "NPC_Mercenary_BountyHunter_Seeker": "Seeker",
     }
+
+
+
+def test_poe2_missing_unique_uses_simplified_chinese_detail_heading():
+    module = glossary_refresh._load_script_module("refresh_game_glossaries", "refresh_game_glossaries.py")
+
+    class Source:
+        def get(self, url, _cache_key):
+            assert url == "https://poe2db.tw/cn/Megalomaniac"
+            return "<title>Megalomaniac</title><h3 style='display: none'>妄想症</h3>"
+
+    pack = module.Dictionary()
+    module._add_poe2_missing_uniques(pack, Source(), {"Megalomaniac": "Megalomaniac"}, {})
+    assert pack.build()["terms"]["Megalomaniac"] == "妄想症"

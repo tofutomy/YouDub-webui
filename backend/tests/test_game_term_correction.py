@@ -480,3 +480,77 @@ def test_replica_short_name_is_recalled_without_overriding_a_normal_variant(tmp_
     assert len(corrections) == 1 and not review
     assert rows[0]["text"] == "I use the Replica Dragonfang's Flight for the amulet."
     assert rows[1]["text"] == "Maata's Teaching is another option."
+
+
+
+def test_review_groups_share_matching_contexts_and_only_expand_for_supported_cases():
+    from backend.app.adapters.game_term_correction import _group_review_requests
+
+    def case(number, spoken, context=None, supported=False):
+        return ({
+            "id": number, "from": spoken, "context": context or spoken, "caption": "",
+            "candidates": [{"term": "Example Term", "evidence": "词表相似名称"}],
+        }, supported)
+
+    requests = [case(0, "Zerfies", "Sandblast"), case(1, "zerfies", "Sandblast"),
+                case(2, "Zerfies", "Glory"), case(3, "Zerfies", "Different equipment")]
+    requests.extend(case(i, f"Other {i}") for i in range(4, 34))
+    requests.extend(case(i, f"Supported {i}", supported=True) for i in range(34, 45))
+
+    groups, covered = _group_review_requests(requests)
+    assert len(groups) == 32
+    assert groups[0]["other_contexts"] == [{"context": "Glory", "caption": ""}]
+    assert [member["id"] for member in covered[0]] == [0, 1, 2]
+    assert [group["id"] for group in groups[24:]] == list(range(34, 42))
+    assert len(_group_review_requests(requests[:34])[0]) == 24
+
+
+def test_generic_fuzzy_noise_is_filtered_and_speech_rule_reuses_support_context():
+    glossary = select_glossary("poe2", {}, "Goring => 噪声测试")
+    rows = _utterances("I am going.", "Sandblast with Magnified Area.", "Try Zerfies, Zerfies.")
+    sent = []
+
+    def resolve(cases):
+        sent.extend(cases)
+        return {case["id"]: 0 for case in cases if case["from"] == "Zerfies"}
+
+    corrections, _ = correct_game_terms(rows, glossary, resolve=resolve)
+
+    assert not any(case["from"].casefold() == "going" for case in sent)
+    assert len([case for case in sent if case["from"] == "Zerfies"]) == 1
+    assert [edit["to"] for edit in corrections] == ["Zerphi's Infamy", "Zerphi's Infamy"]
+
+
+def test_unresolved_candidate_annotates_only_the_rendered_subtitle(tmp_path):
+    from backend.app.adapters.ffmpeg import write_srt
+    from backend.app.adapters.openai_translate import _write_translation
+
+    glossary = select_glossary("poe2", {})
+    rows = _utterances("Then you get BR's Anguish here.")
+    texts = [rows[0]["text"]]
+    translations = ["然后获得 BR's Anguish。"]
+    choices = [{"utterance": 0, "from": "BR's Anguish", "candidates": [{"term": "Beira's Anguish"}]}]
+    report = reconcile_game_term_translations(rows, texts, translations, glossary, {}, candidate_review=choices)
+    (tmp_path / "metadata").mkdir()
+    path = tmp_path / "metadata" / "translation.zh.json"
+    _write_translation(path, texts, translations, rows, SimpleNamespace(asr_language="en", target_language="zh"),
+                       term_report=report)
+
+    assert json.loads(path.read_text(encoding="utf-8"))["translation"][0]["dst"] == "然后获得 BR's Anguish。"
+    assert "BR's Anguish（贝拉的苦楚？）" in write_srt(path, tmp_path).read_text(encoding="utf-8")
+
+
+
+def test_zerphi_caption_short_name_and_nearby_skill_confirm_both_repetitions():
+    glossary = select_glossary("poe2", {})
+    rows = _utterances("Sandblast with Magnified Area.", "Try Zerfies, Zerfies.")
+    corrections, review = correct_game_terms(
+        rows, glossary, cues=[Cue(5500, 9300, "Try Zerphy's, Zerphy's.")],
+    )
+    assert len(corrections) == 2
+    assert not review
+    assert rows[1]["text"] == "Try Zerphi's Infamy, Zerphi's Infamy."
+
+    rows = _utterances("Now let's check the belt.", "Try Zerfies.")
+    corrections, _ = correct_game_terms(rows, glossary, cues=[Cue(5500, 9300, "Try Zerphy's.")])
+    assert not corrections

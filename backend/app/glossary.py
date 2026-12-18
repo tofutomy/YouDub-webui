@@ -205,6 +205,28 @@ class _WordIndex:
         return sorted(matches, key=lambda entry: (-len(entry[0]), entry[0]))
 
 
+_POE2_AMERICAN_SPELLINGS = {
+    "armour": "armor", "armours": "armors", "artefact": "artifact", "artefacts": "artifacts",
+    "defence": "defense", "favour": "favor", "honour": "honor", "vigour": "vigor",
+}
+
+
+def _poe2_spelling_aliases(named, aliases):
+    suggested = {}
+    conflicts = set(named) | set(aliases)
+    for key in named:
+        if " " not in key:
+            continue
+        alias = _WORD.sub(lambda word: _POE2_AMERICAN_SPELLINGS.get(word[0], word[0]), key)
+        if alias in conflicts:
+            continue
+        if alias in suggested:
+            conflicts.add(alias)
+        else:
+            suggested[alias] = (key, alias)
+    return {alias: value for alias, value in suggested.items() if alias not in conflicts}
+
+
 @lru_cache(maxsize=12)
 def _game_index(path: Path, _stamp: tuple[int, int]):
     # 文件状态作为缓存键，更新脚本原子替换词库后，新任务直接加载新版。
@@ -212,6 +234,8 @@ def _game_index(path: Path, _stamp: tuple[int, int]):
     terms = {**pack.get("fallback_terms", {}), **pack["terms"], **pack.get("overrides", {})}
     named = {_normalize(source): (source, target) for source, target in terms.items()}
     aliases = {_normalize(alias): (_normalize(source), alias) for alias, source in pack.get("aliases", {}).items()}
+    if path.stem == "poe2":
+        aliases.update(_poe2_spelling_aliases(named, aliases))
     effects = {_normalize(source): (source, target) for source, target in pack.get("effects", {}).items()}
     inferred = _unranked_names(named, aliases)
     named.update(inferred)

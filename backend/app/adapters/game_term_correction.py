@@ -17,6 +17,10 @@ _WORD = re.compile(r"[a-z0-9]+(?:['’][a-z]+)?", re.I)
 _NAME_GAP = re.compile(r"[ \t:\-]*")
 _NAME_LIMIT = 6
 _MAX_MODEL_CASES = 24
+_MAX_EXPANDED_MODEL_CASES = 32
+_FUZZY_COMMON_PHRASES = frozenset({
+    "going", "is going", "are going", "was going", "were going", "the passive tree",
+})
 _CONTEXT_WINDOW_MS = 40000
 _CANDIDATE_WINDOW_MS = 15000
 _MAX_SIMILAR_CANDIDATES = 3
@@ -204,8 +208,11 @@ def _candidates(text: str, nearby: str, caption: str, source_names: list[tuple[s
         groups = rule["context"]
         evidence = _context_matches(words, groups)
         caption_agrees = _contains(caption_words, _words(name))
-        confirmed = caption_agrees or (bool(groups) and all(evidence))
         nearby_evidence = [phrase for phrase in _context_matches(nearby_words, groups) if phrase]
+        caption_variant = any(_contains(caption_words, _words(variant))
+                              for variant in rule.get("caption_variants", ()))
+        caption_context = caption_variant and bool(groups) and len(nearby_evidence) == len(groups)
+        confirmed = caption_agrees or caption_context or (bool(groups) and all(evidence))
         for variant in rule["variants"]:
             phrase = _words(variant)
             for index in range(len(words) - len(phrase) + 1):
@@ -214,7 +221,10 @@ def _candidates(text: str, nearby: str, caption: str, source_names: list[tuple[s
                 if _has_neighboring_full_name(words, index, index + len(phrase), canon):
                     continue
                 if confirmed or nearby_evidence or len(phrase) > 1:
-                    reason = "同时间字幕" if caption_agrees else " / ".join(filter(None, evidence) if confirmed else nearby_evidence)
+                    if caption_agrees or caption_context:
+                        reason = "同时间字幕" if caption_agrees else "同时间字幕与邻句技能"
+                    else:
+                        reason = " / ".join(filter(None, evidence) if confirmed else nearby_evidence)
                     add(index, len(phrase), term[0], reason or "已知转录变体", confirmed, bool(nearby_evidence))
 
     # 用同时间字幕或作者资料中实际提到的词条检索相似片段。
@@ -289,6 +299,8 @@ def _candidate_context(utterances, index):
 
 def _similar_candidates(text, protected, name_index, local_names, *, caption_spans=None):
     for _, _, left, right, words in _phrase_spans(text):
+        if " ".join(words) in _FUZZY_COMMON_PHRASES:
+            continue
         if caption_spans is not None and (left, right) not in caption_spans:
             continue
         if any(left < end and start < right for start, end in protected):
@@ -348,6 +360,33 @@ def _caption_disagreements(text, caption, glossary, spellings):
     return disagreements, matches
 
 
+def _group_review_requests(requests):
+    groups = {}
+    for case, supported in requests:
+        key = (_words(case["from"]), tuple(sorted(_normalize(item["term"]) for item in case["candidates"])))
+        groups.setdefault(key, []).append((case, supported))
+
+    ordered = list(groups.values())
+    selected = ordered[:_MAX_MODEL_CASES]
+    supported_overflow = (members for members in ordered[_MAX_MODEL_CASES:]
+                          if any(supported for _, supported in members))
+    selected.extend(list(supported_overflow)[:max(0, _MAX_EXPANDED_MODEL_CASES - _MAX_MODEL_CASES)])
+    requests, covered = [], {}
+    for members in selected:
+        head = members[0][0]
+        contexts = list(dict.fromkeys((case["context"], case["caption"]) for case, _ in members))
+        used = contexts[:2]
+        request = dict(head)
+        if len(used) > 1:
+            context, caption = used[1]
+            request["other_contexts"] = [{"context": context, "caption": caption}]
+        requests.append(request)
+        covered[head["id"]] = [
+            case for case, _ in members if (case["context"], case["caption"]) in used
+        ]
+    return requests, covered
+
+
 def correct_game_terms(utterances: list[dict], glossary: Glossary, *, cues=(), source_text: str = "",
                        title: str = "", resolve: Callable[[list[dict]], dict[int, int]] | None = None):
     """仅修改能够定位到原句的词名，并保留其余候选供核对。"""
@@ -372,6 +411,7 @@ def correct_game_terms(utterances: list[dict], glossary: Glossary, *, cues=(), s
         text = texts[index]
         context = " ".join(texts[max(0, index - 1):index + 2])
         similarities, deferred, differences = {}, {}, {}
+        local_names = set()
         window = context
         if name_index:
             neighbors = _candidate_context(utterances, index)
@@ -398,7 +438,11 @@ def correct_game_terms(utterances: list[dict], glossary: Glossary, *, cues=(), s
         for left, right in dict.fromkeys([*matches, *deferred, *similarities]):
             entries = matches.get((left, right), {})
             record = {"utterance": index, "start_time": start, "end_time": end, "from": text[left:right]}
-            candidates = [{"term": name, "evidence": entry[2]} for name, entry in entries.items()]
+            ordered_entries = sorted(entries.items(), key=lambda item: (
+                not item[1][0], item[1][2] != "同时间字幕", not item[1][1],
+                item[1][2] in {"词名分词变体", "原片标题或简介"},
+            ))
+            candidates = [{"term": name, "evidence": entry[2]} for name, entry in ordered_entries]
             proven = [candidate for candidate in candidates if entries[candidate["term"]][0]]
             if len(proven) == 1:
                 confirmed.append((left, right, record, proven[0]))
@@ -406,8 +450,9 @@ def correct_game_terms(utterances: list[dict], glossary: Glossary, *, cues=(), s
             if any(entry[1] for entry in entries.values()):
                 case = {"id": len(pending), **record, "candidates": candidates}
                 pending.append((left, right, record, case))
-                if len(requested) < _MAX_MODEL_CASES:
-                    requested.append({**case, "context": context[:1100], "caption": caption[:600]})
+                supported = any(entry[1] and entry[2] not in {"词名分词变体", "原片标题或简介"}
+                                for entry in entries.values())
+                requested.append(({**case, "context": context[:1100], "caption": caption[:600]}, supported))
                 continue
             if scores := deferred.get((left, right)):
                 options = sorted(scores, key=lambda name: (-scores[name], name))[:_MAX_SIMILAR_CANDIDATES]
@@ -426,7 +471,8 @@ def correct_game_terms(utterances: list[dict], glossary: Glossary, *, cues=(), s
                     ranked[name] = (score, {"term": name, "evidence": "词表相似名称"})
             options = sorted(ranked.values(), key=lambda item: (-item[0], item[1]["term"]))[:_MAX_SIMILAR_CANDIDATES]
             if resolve and options:
-                fallback.append((options[0][0], left, right, record, options, window, caption, candidates))
+                supported = any(option[1]["term"] in local_names for option in options)
+                fallback.append((options[0][0], left, right, record, options, window, caption, supported))
             elif candidates:
                 case = {"id": len(pending), **record, "candidates": candidates}
                 pending.append((left, right, record, case))
@@ -435,30 +481,36 @@ def correct_game_terms(utterances: list[dict], glossary: Glossary, *, cues=(), s
         for left, right, record, case in pending:
             occupied[record["utterance"]].append((left, right))
         # 已有候选优先。模糊候选控量，重叠片段只提交证据最强的一处。
-        for _, left, right, record, options, window, caption, previous in sorted(
+        for _, left, right, record, options, window, caption, supported in sorted(
             fallback, key=lambda item: (-item[0], item[2] - item[1]),
         ):
             spans = occupied[record["utterance"]]
             if any(left < end and start < right for start, end in spans):
                 continue
-            send = len(requested) < _MAX_MODEL_CASES
-            candidates = [candidate for _, candidate in options] if send else previous
-            if not candidates:
-                continue
             spans.append((left, right))
-            case = {"id": len(pending), **record, "candidates": candidates}
+            case = {"id": len(pending), **record, "candidates": [candidate for _, candidate in options]}
             pending.append((left, right, record, case))
-            if send:
-                requested.append({**case, "context": window[:1100], "caption": caption[:600]})
-    resolved = resolve(requested) if resolve and requested else {}
-    requested_ids = {case["id"] for case in requested}
+            requested.append(({**case, "context": window[:1100], "caption": caption[:600]}, supported))
+    groups, covered = _group_review_requests(requested)
+    choices = resolve(groups) if resolve and groups else {}
+    resolved, requested_ids = {}, set()
+    for group in groups:
+        choice = choices.get(group["id"])
+        for case in covered[group["id"]]:
+            requested_ids.add(case["id"])
+            if type(choice) is int and 0 <= choice < len(group["candidates"]):
+                term = group["candidates"][choice]["term"]
+                resolved[case["id"]] = next(i for i, candidate in enumerate(case["candidates"])
+                                            if candidate["term"] == term)
     review_ids = set()
     for left, right, record, case in pending:
         choice = resolved.get(case["id"])
         if case["id"] in requested_ids and type(choice) is int and 0 <= choice < len(case["candidates"]):
             candidate = case["candidates"][choice]
             confirmed.append((left, right, record, {**candidate, "evidence": candidate["evidence"] + " / 模型核对"}))
-        else:
+        elif case["id"] in requested_ids or case.get("review_at") == "translation" or any(
+            candidate["evidence"] != "词表相似名称" for candidate in case["candidates"]
+        ):
             review_ids.add(case["id"])
 
     # 相交时优先处理有明确依据的完整片段，最后按字符位置倒序替换。
@@ -771,7 +823,7 @@ def _pre_corrected_pairs(source: str, pre_corrections, glossary: Glossary, spell
 
 def reconcile_game_term_translations(utterances: list[dict], texts: list[str], translations: list[str],
                                      glossary: Glossary, confirmed: dict[int, list[tuple[str, str]]], hotwords=(),
-                                     *, observed=None, cues=(), pre_corrections=()):
+                                     *, observed=None, cues=(), pre_corrections=(), candidate_review=()):
     """检查整份译文，修补能从同句验证的专名并记录存疑项。"""
     if not glossary.expanded and not glossary.custom:
         return {}
@@ -812,7 +864,7 @@ def reconcile_game_term_translations(utterances: list[dict], texts: list[str], t
         for pair, spellings_seen in (observed or {}).get(index, {}).items():
             name, chinese = pair
             for match in reversed(list(_ENGLISH_RUN.finditer(translated))):
-                if _words(match.group()) in spellings_seen and chinese not in translated:
+                if _words(match.group()) in spellings_seen:
                     translated = translated[:match.start()] + chinese + translated[match.end():]
                     corrections.append({**stamp, "term": name, "from": match.group(), "to": chinese})
         original = translated
@@ -884,4 +936,24 @@ def reconcile_game_term_translations(utterances: list[dict], texts: list[str], t
         review.extend(reversed(unknown))
         translations[index] = translated
         last_seen.update(dict.fromkeys(source_pairs, row["start_time"]))
-    return {"corrections": corrections, "review": review}
+    subtitle_hints = {}
+    candidate_names = {
+        (record["utterance"], _normalize(record["from"])): [candidate["term"] for candidate in record["candidates"]]
+        for record in candidate_review if record.get("candidates")
+    }
+    for record in review:
+        index, english = record["utterance"], record["term"]
+        if not _phrase_pattern(_normalize(english), False).search(_normalize(translations[index])):
+            continue
+        names = candidate_names.get((index, _normalize(english))) or record.get("candidates") or [english]
+        best = glossary.term(names[0])
+        if best and best[1] not in translations[index]:
+            hints = subtitle_hints.setdefault(index, [])
+            hint = {"from": english, "zh": best[1]}
+            if hint not in hints:
+                hints.append(hint)
+
+    report = {"corrections": corrections, "review": review}
+    if subtitle_hints:
+        report["subtitle_hints"] = subtitle_hints
+    return report

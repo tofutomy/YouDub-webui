@@ -63,7 +63,7 @@ _NON_EMOTION_HEADS = frozenset({
 _EMPATHIC_EMOTION_ZH: dict[str, str] = {
     "affection": "亲切温暖",
     "amusement": "轻松逗趣",
-    "anger": "愤怒不满",
+    "anger": "不满",
     "astonishment surprise": "惊讶意外",
     "awe": "惊叹震撼",
     "bitterness": "无奈酸涩",
@@ -85,7 +85,7 @@ _EMPATHIC_EMOTION_ZH: dict[str, str] = {
     "hope enthusiasm optimism": "热情和期待",
     "impatience and irritability": "焦躁不耐烦",
     "infatuation": "着迷喜爱",
-    "interest": "兴致勃勃",
+    "interest": "兴致",
     "intoxication altered states of consciousness": "恍惚迷离",
     "jealousy & envy": "羡慕嫉妒",
     "longing": "向往期盼",
@@ -101,7 +101,16 @@ _EMPATHIC_EMOTION_ZH: dict[str, str] = {
     "surprise": "惊讶意外",
     "teasing": "调侃打趣",
     "thankfulness gratitude": "真诚感激",
-    "triumph": "自信振奋",
+    "triumph": "振奋",
+}
+
+# 部分情绪词的高强度形态本身自带程度语义（如“兴致勃勃”“愤怒”），按低/中/高三档单独选词，避免与程度副词叠成过火指令
+_TIERED_EMOTION_PHRASES: dict[str, tuple[str, str, str]] = {
+    "anger": ("略带不满", "带着不满", "愤怒"),
+    "hope enthusiasm optimism": ("略带期待", "带着期待", "热情和期待"),
+    "impatience and irritability": ("略带焦躁", "带着焦躁", "焦躁不耐烦"),
+    "interest": ("略带兴致", "带着兴致", "兴致勃勃"),
+    "triumph": ("略带振奋", "带着振奋", "自信振奋"),
 }
 
 # 用于清理大模型生成指令中的多余前缀、引号、换行与标点
@@ -392,14 +401,26 @@ def build_bude_instruction(
         mid_energy = expressive is not None and (
             expressive >= 2.55 or (arousal is not None and arousal >= 2.35)
         )
+        # Interest 是讲解类视频的日常底色，中档门槛略收紧，且表达克制、唤醒度偏低时不升到“带着兴致”
+        is_interest = top_name.lower() == "interest"
+        mid_threshold = 2.5 if is_interest else 2.2
+        mid_energy_threshold = 2.2 if is_interest else 1.85
+        interest_restrained = is_interest and restrained and (arousal is None or arousal < 2.35)
+
         if top_val >= 3.0 or (top_val >= 2.5 and high_energy):
+            tier = 2
             degree = "强烈的" if expressive is not None else "强烈而富有感染力的"
-        elif top_val >= 2.2 or (top_val >= 1.85 and mid_energy):
+        elif (not interest_restrained) and (
+            top_val >= mid_threshold or (top_val >= mid_energy_threshold and mid_energy)
+        ):
+            tier = 1
             degree = "带着" if expressive is not None else "明显"
         else:
+            tier = 0
             degree = "略带"
 
-        emo_phrase = f"{degree}{top_zh}"
+        tiered = _TIERED_EMOTION_PHRASES.get(top_name.lower())
+        emo_phrase = tiered[tier] if tiered is not None else f"{degree}{top_zh}"
 
         # 若次高情绪也较显著且与主情绪接近，则融合复合语气（跳过纯中性 Interest 等，避免挤占真实情绪）
         neutral_like = {"interest", "concentration", "contemplation"}
@@ -589,11 +610,11 @@ def _classify_bude_whisper(
 
 # BUD-E-Whisper V1.2 / MiDashengLM 英文描述中的情绪词典（按长短语优先匹配，措辞保持自然克制）
 _V12_EMOTION_PATTERNS: tuple[tuple[str, str, str], ...] = (
-    ("anger", "愤怒", r"\b(?:anger|angry|furious|wrath|rage|hostility|hostile)\b"),
+    ("anger", "不满", r"\b(?:anger|angry|furious|wrath|rage|hostility|hostile)\b"),
     ("contempt", "轻蔑嘲讽", r"\b(?:contempt|scorn(?:ful)?|disdain|sarcasm|sarcastic|mocking)\b"),
     ("disgust", "厌恶嫌弃", r"\b(?:disgust|disgusted|revulsion|loathing)\b"),
     ("elation", "兴奋热情", r"\b(?:elation|elated|excitement|excited|ecstasy|euphoria|exhilarat\w+)\b"),
-    ("triumph", "振奋得意", r"\b(?:triumph(?:ant)?|victorious)\b"),
+    ("triumph", "振奋", r"\b(?:triumph(?:ant)?|victorious)\b"),
     ("pride", "自信笃定", r"\b(?:pride|proud|confident)\b"),
     ("hope", "充满期待", r"\b(?:enthusiasm|enthusiastic|optimism|optimistic|hope(?:ful)?)\b"),
     ("amusement", "轻松逗趣、带点笑意", r"\b(?:amusement|amused|playful|humorous|laughter|laughing|chuckl\w+)\b"),
@@ -609,7 +630,7 @@ _V12_EMOTION_PATTERNS: tuple[tuple[str, str, str], ...] = (
     ("doubt", "怀疑质疑", r"\b(?:doubt(?:ful)?|skeptic\w+|hesitant|hesitation|uncertain\w*)\b"),
     ("relief", "松了口气、释然", r"\b(?:relief|relieved)\b"),
     ("teasing", "调侃打趣", r"\b(?:teasing|banter)\b"),
-    ("interest", "兴致勃勃", r"\b(?:interest(?:ed)?|curiosity|curious|intrigu\w+)\b"),
+    ("interest", "兴致", r"\b(?:interest(?:ed)?|curiosity|curious|intrigu\w+)\b"),
     ("contemplation", "思索沉稳", r"\b(?:contemplat\w+|thoughtful|reflective|pensive)\b"),
     ("concentration", "专注严肃", r"\b(?:concentrat\w+|focused|serious|determined|determination|stern|commanding)\b"),
     ("contentment", "平和满足", r"\b(?:contentment|content|satisfied|satisfaction|warmth|affection(?:ate)?)\b"),
@@ -743,8 +764,10 @@ def parse_bude_v12_caption(caption: str) -> dict[str, Any]:
     primary_list = init_emotions or shift_emotions
     top_key, top_zh, top_w = primary_list[0]
     # 使用克制自然的中文强度副词，避免“强烈”导致 Breeze 在解说场景用力过猛
-    degree = "明显" if top_w >= 2.8 else ("比较" if top_w >= 1.9 else "略带")
-    phrase = f"{degree}{top_zh}"
+    tier = 2 if top_w >= 2.8 else (1 if top_w >= 1.9 else 0)
+    degree = "明显" if tier == 2 else ("比较" if tier == 1 else "略带")
+    tiered = _TIERED_EMOTION_PHRASES.get(top_key)
+    phrase = tiered[tier] if tiered is not None else f"{degree}{top_zh}"
 
     # 若存在同段次高且语义不同的情绪，做轻量组合
     if len(primary_list) >= 2 and primary_list[1][2] >= 1.8 and primary_list[1][1] != top_zh:
@@ -916,8 +939,10 @@ def parse_midasheng_caption(caption: str) -> dict[str, Any]:
 
     top_key, top_zh, top_w = emotions[0]
     # 使用自然克制的中文强度档位，避免过度戏剧化
-    degree = "明显" if top_w >= 2.8 else ("比较" if top_w >= 1.9 else "略带")
-    phrase = f"{degree}{top_zh}"
+    tier = 2 if top_w >= 2.8 else (1 if top_w >= 1.9 else 0)
+    degree = "明显" if tier == 2 else ("比较" if tier == 1 else "略带")
+    tiered = _TIERED_EMOTION_PHRASES.get(top_key)
+    phrase = tiered[tier] if tiered is not None else f"{degree}{top_zh}"
 
     if len(emotions) >= 2 and emotions[1][2] >= 1.6 and emotions[1][1] != top_zh:
         phrase += f"、带点{emotions[1][1]}"

@@ -182,6 +182,9 @@ def _join_rows(
                 "end_time": right["end_time"],
                 "dubbing_joined": True,
             }
+            hints = left.get("subtitle_term_hints", []) + right.get("subtitle_term_hints", [])
+            if hints:
+                merged["subtitle_term_hints"] = hints
             edit = {"rows": [index + 1, index + 2], "start_time": left["start_time"], "end_time": right["end_time"]}
             if index + 2 < len(rows) and contiguous[index + 1]:
                 following = rows[index + 2]
@@ -189,6 +192,8 @@ def _join_rows(
                     moved = _complete_result_clause(merged, right, following, asr_file)
                     if moved:
                         merged, rows[index + 2] = moved
+                        if following_hints := following.get("subtitle_term_hints"):
+                            merged["subtitle_term_hints"] = hints + following_hints
                         edit["end_time"] = merged["end_time"]
                         edit["continued_in_row"] = index + 3
                         if index + 2 < len(candidates):

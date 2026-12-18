@@ -166,6 +166,21 @@ def _dst_text(item: dict) -> str:
     return item.get("dst") or item.get("zh") or ""
 
 
+def _subtitle_text(item: dict) -> str:
+    text = _dst_text(item)
+    hints = sorted(item.get("subtitle_term_hints", ()), key=lambda hint: -len(hint["from"]))
+    if not hints:
+        return text
+    names = {hint["from"].casefold().replace("’", "'"): hint["zh"] for hint in hints}
+    pattern = "|".join(re.escape(name).replace("'", "['’]") for name in names)
+    def annotate(match):
+        english = match.group()
+        chinese = names[english.casefold().replace("’", "'")]
+        return f"{english}（{chinese}？）"
+
+    return re.sub(r"(?<![A-Za-z0-9])(?:" + pattern + r")(?![A-Za-z0-9])", annotate, text, flags=re.I)
+
+
 def write_srt(translation_file: Path, session: Path) -> Path:
     data = json.loads(translation_file.read_text(encoding="utf-8"))
     translation = data["translation"]
@@ -179,11 +194,12 @@ def write_srt(translation_file: Path, session: Path) -> Path:
         start, end = _segment_times(item)
         if end <= start:
             continue
-        fragments = split_subtitle_text(_dst_text(item))
+        subtitle = _subtitle_text(item)
+        fragments = split_subtitle_text(subtitle)
         if not fragments:
             continue
         if len(fragments) * 100 > end - start:
-            fragments = [_dst_text(item).strip()]
+            fragments = [subtitle.strip()]
         cursor = start
         for fragment, duration in zip(fragments, _allocate_durations(fragments, end - start)):
             lines.extend([str(idx), f"{_srt_time(cursor)} --> {_srt_time(cursor + duration)}", fragment, ""])

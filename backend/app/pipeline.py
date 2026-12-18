@@ -370,7 +370,10 @@ class PipelineRunner:
                     directory = get_breeze_output_dir(session, mode=mode, emotion_engine=emotion_engine)
                 elif is_drama3_mode(mode):
                     emotion_engine = normalize_emotion_engine(task.get("breeze_emotion_engine"))
-                    directory = get_drama3_output_dir(session, mode=mode, emotion_engine=emotion_engine)
+                    directory = get_drama3_output_dir(
+                        session, mode=mode, emotion_engine=emotion_engine,
+                        long_reference=bool(task.get("drama3_long_reference")),
+                    )
                 elif is_cosyvoice3_mode(mode):
                     emotion_engine = normalize_emotion_engine(task.get("breeze_emotion_engine"))
                     directory = get_cosyvoice3_output_dir(session, mode=mode, emotion_engine=emotion_engine)
@@ -781,6 +784,7 @@ class PipelineRunner:
                 translation_file, vocals_dir, session, target_language=source.target_language,
                 speaker_diarization=per_speaker, text_normalize=text_normalize,
                 emotion_engine=emotion_engine,
+                long_reference=bool(task.get("drama3_long_reference")),
                 progress_callback=lambda progress, message: self.stage_progress("tts", progress, message),
                 check_cancelled=check_cancelled,
             )

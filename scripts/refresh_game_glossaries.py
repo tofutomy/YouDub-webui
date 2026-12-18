@@ -6,11 +6,12 @@ import argparse
 import json
 import re
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 from urllib.request import Request, urlopen
 
 
@@ -181,6 +182,7 @@ class PoEEntries(HTMLParser):
             or (self.category in ("keystones", "notables") and ("PassiveSkills" in hover or bool(classes & _PASSIVE_LINK_CLASSES)))
             or (self.category == "atlas_passives" and "PassiveSkills" in classes and bool(hover))
             or (self.category == "bases" and "whiteitem" in classes and ("BaseItemTypes" in hover or bool(hover)))
+            or (self.category == "augments" and {"whiteitem", "SoulCore"} <= classes and bool(hover))
             or (self.category == "mercenaries" and self.in_strong)
             or (self.category == "monsters" and self.in_monster_table and bool(hover))
             or (self.category == "areas" and "WorldAreas" in classes)
@@ -248,8 +250,6 @@ def _add_poe_world_and_npcs(
     min_npcs: int,
 ) -> None:
     """抓取 PoE1/PoE2 的章节区域、终局地图和 NPC 名称并按低优先级合并到词库。"""
-    from concurrent.futures import ThreadPoolExecutor
-
     extra = Dictionary()
     act_pages = [f"Act_{act}" for act in range(1, act_count + 1)]
     fetch_jobs: list[tuple[str, str]] = []
@@ -336,6 +336,88 @@ def add_poe1_names(pack: Dictionary, source: Sources):
     )
 
 
+_POE2_EQUIPMENT_PAGES = (
+    "Claws", "Daggers", "Wands", "One_Hand_Swords", "One_Hand_Axes", "One_Hand_Maces",
+    "Sceptres", "Spears", "Flails", "Bows", "Staves", "Two_Hand_Swords", "Two_Hand_Axes",
+    "Two_Hand_Maces", "Quarterstaves", "Crossbows", "Traps", "Talismans", "Quivers",
+    "Tower_Shields", "Targes", "Bucklers", "Crest_Shields", "Foci", "Gloves", "Boots",
+    "Body_Armours", "Helmets", "Amulets", "Rings", "Belts", "Life_Flasks", "Mana_Flasks",
+    "Charms", "Jewels",
+)
+
+
+def _add_poe2_classified_names(pack: Dictionary, source: Sources, ascendancies: dict):
+    site = "https://poe2db.tw"
+    categories = (
+        ("all_skills", "gems", ("Gem",), 500),
+        ("ascendancy_passives", "notables", tuple(sorted(ascendancies)), 160),
+        ("equipment_bases", "bases", _POE2_EQUIPMENT_PAGES, 400),
+        ("equipment_augments", "augments", ("Rune", "Soul_Core", "Ancient_Augment"), 75),
+    )
+    jobs = [(locale, page) for _, _, pages, _ in categories for page in pages for locale in ("us", "cn")]
+
+    def fetch(job):
+        locale, page = job
+        return source.get(f"{site}/{locale}/{quote(page)}", f"poe2_{locale}_{page}")
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        pages_by_key = dict(zip(jobs, pool.map(fetch, jobs)))
+
+    for bucket, kind, pages, minimum in categories:
+        added = Dictionary()
+        en_by_id, zh_by_id = {}, {}
+        for page in pages:
+            english, chinese = (poe_entries(pages_by_key[locale, page], kind) for locale in ("us", "cn"))
+            english, chinese = _filter_safe_names(english, chinese, multiword_only=kind in ("bases", "notables"))
+            # 同源页面重复列出的 ID 只在分类汇总时计一次。
+            for key in english.keys() & chinese.keys():
+                en_by_id.setdefault(key, english[key])
+                zh_by_id.setdefault(key, chinese[key])
+        urls = tuple(f"{site}/{locale}/{quote(page)}" for page in pages for locale in ("us", "cn"))
+        added.add(bucket, urls, en_by_id, zh_by_id, minimum=minimum)
+        _merge_supplemental(pack, added)
+
+
+class PoEUniqueDetail(HTMLParser):
+    """详情页隐藏的 h3 只含传奇名，不包含装备底材。"""
+
+    def __init__(self):
+        super().__init__()
+        self.name = ""
+        self._in_name = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "h3" and re.search(r"display:\s*none", dict(attrs).get("style", "")):
+            self._in_name = True
+
+    def handle_data(self, text):
+        if self._in_name:
+            self.name += text
+
+    def handle_endtag(self, tag):
+        if tag == "h3":
+            self._in_name = False
+
+
+def _add_poe2_missing_uniques(pack: Dictionary, source: Sources, english: dict, chinese: dict):
+    missing = sorted(key for key in english
+                     if key not in chinese or not re.search(r"[\u3400-\u9fff]", chinese[key]))
+    details = Dictionary()
+    for key in missing:
+        url = f"https://poe2db.tw/cn/{quote(key)}"
+        parser = PoEUniqueDetail()
+        try:
+            parser.feed(source.get(url, f"poe2_cn_unique_detail_{quote(key)}"))
+        except OSError:
+            continue
+        if not re.search(r"[\u3400-\u9fff]", parser.name):
+            continue
+        # 英文总表使用相同页面 ID，详情名称用于补足中文总表缺行。
+        details.add("unique_detail", (f"https://poe2db.tw/us/{quote(key)}", url),
+                    {key: english[key]}, {key: parser.name}, minimum=1)
+    _merge_supplemental(pack, details)
+
+
 def add_poe2_names(pack: Dictionary, source: Sources):
     names = Dictionary()
     for category, page, minimum in (
@@ -354,8 +436,11 @@ def add_poe2_names(pack: Dictionary, source: Sources):
         elif category == "notables":
             english, chinese = _filter_safe_names(english, chinese)
         names.add(category, urls, english, chinese, minimum=minimum)
+        if category == "ascendancies":
+            ascendancies = english
 
     _merge_supplemental(pack, names)
+    _add_poe2_classified_names(pack, source, ascendancies)
     _add_poe_world_and_npcs(
         pack,
         source,
@@ -384,6 +469,8 @@ def poe(source: Sources, number: int):
         en_entries = poe_entries(source.get(en, f"poe{number}_en_{category}"), category)
         zh_entries = poe_entries(source.get(zh, f"poe{number}_zh_{category}"), category)
         pack.add(category, (en, zh), en_entries, zh_entries, minimum=minimum)
+        if number == 2 and category == "unique":
+            _add_poe2_missing_uniques(pack, source, en_entries, zh_entries)
     if number == 1:
         add_poe1_names(pack, source)
     else:

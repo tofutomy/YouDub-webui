@@ -36,6 +36,7 @@ DEFAULT_TASK_CONFIG: dict[str, Any] = {
     "speaker_diarization": "off",
     "tts_mode": "controllable_clone",
     "breeze_emotion_engine": DEFAULT_EMOTION_ENGINE,
+    "drama3_long_reference": False,
     "tts_short_ref_window": True,
     "tts_text_normalize": False,
     "translate_provider_id": "",
@@ -496,6 +497,20 @@ def build_task_config_schema() -> dict[str, Any]:
                             },
                         },
                     ],
+                },
+                {
+                    "id": "drama3_long_reference",
+                    "key": "drama3_long_reference",
+                    "keys": ["drama3_long_reference"],
+                    "type": "boolean",
+                    "scope": "per_task",
+                    "visible_when": {"tts_mode": "drama3_emotion"},
+                    "label": {"zh": "使用长参考句（8–11 秒）", "en": "Use a longer voice reference (8–11 seconds)"},
+                    "hint": {
+                        "zh": "只应用于本任务。优先用同一说话人的完整长句，找不到合适长句时使用常规参考。已合成的任务需从「语音合成」重跑。",
+                        "en": "Applies to this task. Prefers a complete longer line by the same speaker, with the standard selection as a fallback. Rerun from speech synthesis to apply it to an existing output.",
+                    },
+                    "default": DEFAULT_TASK_CONFIG["drama3_long_reference"],
                 },
                 {
                     "id": "tts_short_ref_window",

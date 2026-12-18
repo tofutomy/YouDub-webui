@@ -61,6 +61,10 @@ def test_schema_covers_all_task_config_fields_and_dynamic_options(monkeypatch, t
     assert {"controllable_clone", "hifi_clone", "qwen3_xvec", "qwen3_icl", "indextts25",
             "breeze_voice_direction", "breeze_sentence_reference"}.issubset(tts_values)
     assert schema["defaults"]["tts_short_ref_window"] is True
+    assert schema["defaults"]["drama3_long_reference"] is False
+    assert by_id["drama3_long_reference"]["scope"] == "per_task"
+    assert by_id["drama3_long_reference"]["type"] == "boolean"
+    assert by_id["drama3_long_reference"]["visible_when"] == {"tts_mode": "drama3_emotion"}
     assert by_id["tts_short_ref_window"]["scope"] == "global"
     assert by_id["tts_short_ref_window"]["default"] is True
     assert schema["defaults"]["tts_text_normalize"] is False
@@ -149,6 +153,28 @@ def test_legacy_task_without_emotion_engine_uses_default(monkeypatch, tmp_path):
     database.init_db()
 
     assert database.get_task(task_id)["breeze_emotion_engine"] == "bude_whisper"
+
+
+def test_drama3_long_reference_defaults_off_and_persists_per_task(monkeypatch, tmp_path):
+    configure_tmp_runtime(monkeypatch, tmp_path)
+    task_id = database.create_task("https://www.youtube.com/watch?v=legacyDrama", tts_mode="drama3_emotion")
+    with database.connect() as conn:
+        conn.execute("ALTER TABLE tasks DROP COLUMN drama3_long_reference")
+    database.init_db()
+
+    assert database.get_task(task_id)["drama3_long_reference"] == 0
+    assert TaskConfig.from_task_dict({}).drama3_long_reference is False
+    update_task_config(task_id, TaskConfig(drama3_long_reference=True))
+    saved = TaskConfig.from_task_dict(database.get_task(task_id))
+    assert saved.drama3_long_reference is True
+    other_id = database.create_task("https://www.youtube.com/watch?v=newDrama", tts_mode="drama3_emotion")
+    assert database.get_task(other_id)["drama3_long_reference"] == 0
+    recreated_id = database.create_task(
+        "https://www.youtube.com/watch?v=rerunDrama", **saved.to_db_fields(),
+    )
+    assert database.get_task(recreated_id)["drama3_long_reference"] == 1
+    update_task_config(task_id, TaskConfig(drama3_long_reference=False))
+    assert database.get_task(task_id)["drama3_long_reference"] == 0
 
 
 def test_validate_task_config_endpoint(monkeypatch, tmp_path):

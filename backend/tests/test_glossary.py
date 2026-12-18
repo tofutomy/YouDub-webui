@@ -272,3 +272,12 @@ def test_core_game_glossaries_cover_areas_and_npcs(monkeypatch, game, english, c
     selected, hint = glossary_prompt(game, {}, [english])
     assert selected == game
     assert f"{english} => {chinese}" in hint
+
+
+
+def test_poe2_gears_and_passives_match_american_spellings():
+    from backend.app.glossary import Glossary
+
+    glossary = Glossary("poe2", "")
+    assert glossary.term("Karui Artifacts") == ("Karui Artefacts", "卡鲁神器")
+    assert glossary.term("Emergent Vigor") == ("Emergent Vigour", "新生活力")

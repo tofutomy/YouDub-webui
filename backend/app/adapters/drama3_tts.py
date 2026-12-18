@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -30,6 +31,7 @@ from .youtube_assets import _save
 
 DRAMA3_EMOTION_MODE = "drama3_emotion"
 _RUN_NAME = re.compile(r"drama3-[0-9a-f]{20}")
+_LOGGER = logging.getLogger(__name__)
 _WORKER_IDLE_SECONDS = 600
 _SAMPLE_RATE = 44100
 
@@ -69,6 +71,7 @@ def get_drama3_output_dir(
     *,
     mode: str = DRAMA3_EMOTION_MODE,
     emotion_engine: str | None = None,
+    long_reference: bool | None = None,
 ) -> Path:
     """校验并返回已缓存的 Drama-3 合成目录。"""
     result = session / "metadata" / "tts.drama3.json"
@@ -85,7 +88,33 @@ def get_drama3_output_dir(
         saved_engine = read_cached_emotion_engine(metadata)
         if saved_engine != normalize_emotion_engine(emotion_engine):
             raise ValueError("原声情绪识别引擎已更改，请重跑语音合成阶段。")
+    if long_reference is not None and metadata.get("long_reference", False) != long_reference:
+        raise ValueError("Drama-3 参考句设置已更改，请重跑语音合成阶段。")
     return session / "segments" / "tts" / name
+
+
+def _prune_old_runs(session: Path, current_dir: Path) -> None:
+    """新结果写入元数据后，清理本任务已被替换的 Drama-3 中间音频。"""
+    try:
+        root = session.resolve() / "segments" / "tts"
+        if current_dir.resolve() != root / current_dir.name:
+            return
+        old_dirs = list(root.iterdir())
+    except (OSError, RuntimeError) as exc:
+        _LOGGER.warning("无法检查旧 Drama-3 配音缓存：%s", exc)
+        return
+
+    for directory in old_dirs:
+        if directory.name == current_dir.name or not _RUN_NAME.fullmatch(directory.name):
+            continue
+        try:
+            # 跳过符号链接和目录联接，递归删除只在任务自己的 TTS 目录内执行。
+            if directory.is_dir() and not directory.is_symlink() and directory.resolve() == directory:
+                shutil.rmtree(directory)
+        except FileNotFoundError:
+            continue
+        except (OSError, RuntimeError) as exc:
+            _LOGGER.warning("无法清理旧 Drama-3 配音缓存 %s：%s", directory, exc)
 
 
 def _run_audiocpp_batch(
@@ -186,6 +215,7 @@ def generate_tts(
     text_normalize: bool = False,
     speaker_diarization: bool = False,
     emotion_engine: str = DEFAULT_EMOTION_ENGINE,
+    long_reference: bool = False,
     progress_callback: Callable[[int, str], None] | None = None,
     check_cancelled: Callable[[], None] | None = None,
 ) -> Path:
@@ -194,7 +224,9 @@ def generate_tts(
     cli, model = _resolve_drama3_runtime()
 
     items = json.loads(translation_file.read_text(encoding="utf-8"))["translation"]
-    profiles = source_voice_references(items, vocals_dir, per_speaker=speaker_diarization, require_transcript=True)
+    profiles = source_voice_references(
+        items, vocals_dir, per_speaker=speaker_diarization, require_transcript=True, prefer_long_reference=long_reference,
+    )
 
     jobs: list[dict] = []
     audio_paths: set[Path] = set()
@@ -319,16 +351,17 @@ def generate_tts(
     if not all(_ready_audio(path) for path in expected):
         raise RuntimeError(f"Drama-3 合成结果不完整：{output_dir}")
 
-    if progress_callback:
-        engine_label = EMOTION_ENGINE_LABELS.get(engine, engine)
-        progress_callback(100, f"Drama-3 配音完成（{len(expected)} 句，情绪引擎={engine_label}）")
-
     meta = {
         "directory": output_dir.name,
         "mode": DRAMA3_EMOTION_MODE,
         "emotion_engine": engine,
+        "long_reference": long_reference,
         "references": {str(spec["index"]): Path(spec["speaker"]).name for spec in adapted_specs if spec["text"]},
         "tags": {str(spec["index"]): spec["tag"] for spec in adapted_specs if spec["text"]},
     }
     _save(session / "metadata" / "tts.drama3.json", json.dumps(meta, ensure_ascii=False, indent=2).encode("utf-8"))
+    _prune_old_runs(session, output_dir)
+    if progress_callback:
+        engine_label = EMOTION_ENGINE_LABELS.get(engine, engine)
+        progress_callback(100, f"Drama-3 配音完成（{len(expected)} 句，情绪引擎={engine_label}）")
     return output_dir
